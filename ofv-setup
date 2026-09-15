@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -p
 
 # One-time privileged setup: copy the *-root helpers into a root-owned
 # directory, and install the openfortivpn backend.
@@ -6,6 +6,7 @@
 #   sudo ./ofv-setup install [--helpers-only]
 #   sudo ./ofv-setup uninstall
 #   ./ofv-setup status
+#   ./ofv-setup digests          # maintainers: refresh the table below
 #
 # This is deliberately not something the widget can trigger for you.
 #
@@ -18,18 +19,117 @@
 # prompt-long window to substitute its own code. Running this by hand makes
 # installing privileged code an explicit act, reviewable before it happens,
 # instead of a side effect of clicking a button in a panel.
+#
+# Typing the command is not on its own enough, though. This script runs as root
+# out of a directory the user -- and so anything running as the user -- can
+# write, for as long as the sudo prompt and the package install take. Two rules
+# follow from that, and the rest of the file is their consequence:
+#
+#   1. It sources nothing. Not ofv-lib, not anything else out of the checkout.
+#      A root process that reads its own code from a user-writable file has
+#      already lost, so every constant and every check it needs is inlined
+#      below, duplicated from ofv-lib on purpose. `-p` on the shebang line is
+#      the same rule applied to bash itself: privileged mode makes bash ignore
+#      BASH_ENV, SHELLOPTS and exported functions, which are just another way to
+#      get a file of somebody's choosing sourced into a root shell.
+#
+#   2. It installs only bytes it has already staged out of reach, and only if
+#      those bytes hash to a digest committed in this file and reviewed with it.
+#      Nothing under $here is opened twice, so there is no gap between the
+#      version that was checked and the version that gets installed.
 
 set -uo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
-# shellcheck source=ofv-lib
-. "$here/ofv-lib" || exit 1
+
+# --------------------------------------------------------------------------
+# Inlined from ofv-lib. See rule 1 above: this is duplication on purpose.
+# --------------------------------------------------------------------------
+
+# Where the privileged half of the plugin lives once this has put it there.
+readonly OFV_HELPER_DIR=/usr/local/lib/omarchy-openfortivpn
+
+# Staging happens beside the destination, inside a directory chain that is
+# root-owned all the way up from /, so a staged file is out of the attacker's
+# reach from the moment it exists.
+readonly OFV_STAGE_PARENT=/usr/local/lib
+
+# A helper is a few kilobytes of shell. The cap is only here so a substituted
+# source cannot fill the root filesystem before the digest check rejects it.
+readonly OFV_MAX_HELPER_BYTES=1048576
+
+# The fixed allowlist. Every one of these is a pkexec entry point. Nothing
+# outside this list is ever installed, and anything else found in the helper
+# directory is stale and gets removed.
+readonly OFV_ROOT_HELPERS=(
+  ofv-install-root
+  ofv-rename-root
+  ofv-remove-root
+  ofv-deps-root
+)
+
+# SHA-256 of each helper as it was reviewed alongside this file. This is what
+# actually binds the installed bytes to the code someone read: the sources sit
+# in a directory the user can write, so their pathnames prove nothing, and only
+# a digest committed here does.
+#
+# Changing a *-root script therefore means re-reviewing it and refreshing this
+# block -- `./ofv-setup digests` prints it ready to paste. Install refuses
+# anything that does not match, which is the point: a forgotten update is a
+# failed install, never a silent one.
+readonly -A OFV_ROOT_HELPER_DIGESTS=(
+  [ofv-install-root]=d293fe8d2e10bc331876e25f6609ae2e118a31cef5e35fe71542571af28ce0bb
+  [ofv-rename-root]=7243947307714ad058b5c39be8e96db66562055c0673ba89f170439c609c4175
+  [ofv-remove-root]=28476ecb79dacba367c8fd0105b5525a309cbf29abb8ea8eb19c75c47ab0f48c
+  [ofv-deps-root]=cae7d2e102b982204a0b8c628781f3fc6b2d84c21b351e3be58a8eb74f4b68ef
+)
+
+# Is $1 a root-owned $2 (file|dir) that only root can write?
+#
+# Symlinks are rejected outright rather than followed, so the thing being
+# checked is always the thing that will be executed.
+ofv_root_owned() {
+  local path=$1 kind=$2 meta uid mode
+  [[ -L $path ]] && return 1
+  case $kind in
+    file) [[ -f $path ]] || return 1 ;;
+    dir) [[ -d $path ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  meta=$(stat -c '%u %a' -- "$path" 2>/dev/null) || return 1
+  read -r uid mode <<<"$meta"
+  [[ $uid == 0 ]] || return 1
+  (((8#$mode & 0022) == 0))
+}
+
+# A root-owned directory reached through a directory somebody else can write is
+# not protected at all -- the whole subtree can be moved aside and replaced. So
+# check every component from / down.
+ofv_trusted_dir() {
+  local path=$1 acc="" part
+  local -a parts
+  ofv_root_owned / dir || return 1
+  IFS=/ read -r -a parts <<<"${path#/}"
+  for part in "${parts[@]}"; do
+    acc="$acc/$part"
+    ofv_root_owned "$acc" dir || return 1
+  done
+}
+
+ofv_digest() {
+  local sum
+  sum=$(sha256sum -- "$1" 2>/dev/null) || return 1
+  printf '%s\n' "${sum%% *}"
+}
+
+# --------------------------------------------------------------------------
 
 usage() {
   cat >&2 <<EOF
 Usage: sudo "$here/ofv-setup" install [--helpers-only]
        sudo "$here/ofv-setup" uninstall
        "$here/ofv-setup" status
+       "$here/ofv-setup" digests
 EOF
 }
 
@@ -40,21 +140,140 @@ require_root() {
   fi
 }
 
+# The staging directory, and the uid the checkout is expected to belong to.
+# Both are global: stage_helper reads them, and the EXIT trap has to be able to
+# see the staging directory from outside the function that created it.
+stage=""
+owner_uid=0
+
+# Remove the staging directory if one was created. Nothing else is touched, and
+# the path came from mktemp inside a chain only root can write.
+cleanup_stage() {
+  [[ -n $stage ]] || return 0
+  rm -rf -- "$stage"
+}
+
+# Copy one helper out of the checkout and into the staging directory, and bind
+# the bytes that land there to the digest committed above.
+#
+# The source sits in a directory the user can write, so it is opened exactly
+# once and never reopened. Everything below -- the type, ownership and mode
+# checks, the copy, the digest -- runs against that single descriptor or against
+# the staged copy it produced. Once this returns, nothing looks at $here/$1
+# again, so replacing it afterwards replaces a file no longer in the picture.
+#
+# bash cannot pass O_NOFOLLOW to open, so the equivalent is assembled from two
+# stats around the open: the pathname is lstat'ed (never dereferenced) and has
+# to be a regular file, and the descriptor actually obtained has to report the
+# same device and inode. A symlink is rejected by the first check; a pathname
+# swapped between the check and the open fails the second, because the inode now
+# held is not the one that was approved.
+stage_helper() {
+  local h=$1 src="$here/$1" dst="$stage/$1"
+  local want=${OFV_ROOT_HELPER_DIGESTS[$h]-}
+  local lmeta fmeta ltype ldev lino ftype fdev fino fuid fmode flinks fsize got fd
+
+  if [[ ! $want =~ ^[0-9a-f]{64}$ ]]; then
+    echo "No reviewed digest for $h. Refresh the table: \"$here/ofv-setup\" digests" >&2
+    return 1
+  fi
+
+  lmeta=$(stat -c '%F;%d;%i' -- "$src" 2>/dev/null) || {
+    echo "Missing $src -- is this a complete checkout?" >&2
+    return 1
+  }
+  IFS=';' read -r ltype ldev lino <<<"$lmeta"
+  if [[ $ltype != "regular file" ]]; then
+    echo "$src is a $ltype, not a regular file. Refusing to install it." >&2
+    return 1
+  fi
+
+  exec {fd}<"$src" || return 1
+
+  fmeta=$(stat -L -c '%F;%d;%i;%u;%a;%h;%s' -- "/proc/self/fd/$fd" 2>/dev/null) || {
+    exec {fd}<&-
+    echo "Could not inspect the open $src." >&2
+    return 1
+  }
+  IFS=';' read -r ftype fdev fino fuid fmode flinks fsize <<<"$fmeta"
+
+  {
+    if [[ $ftype != "regular file" || $fdev != "$ldev" || $fino != "$lino" ]]; then
+      echo "$src changed while setup was running. Nothing was installed." >&2
+      false
+    elif [[ $fuid != 0 && $fuid != "$owner_uid" ]]; then
+      echo "$src is owned by uid $fuid, which is neither root nor you. Refusing to install it." >&2
+      false
+    elif (((8#$fmode & 0022) != 0)); then
+      echo "$src is writable by group or other (mode $fmode). Refusing to install it." >&2
+      false
+    elif ((flinks != 1)); then
+      # More than one name for these bytes means a second path could have put
+      # them there, or could still reach them. Nothing in a plugin checkout
+      # needs a hard link.
+      echo "$src has $flinks hard links. Refusing to install it." >&2
+      false
+    elif ((fsize == 0 || fsize > OFV_MAX_HELPER_BYTES)); then
+      echo "$src is $fsize bytes, which is not a plausible helper. Refusing to install it." >&2
+      false
+    fi
+  } || { exec {fd}<&-; return 1; }
+
+  # Read the bytes off the descriptor that was just vetted, not off the path.
+  head -c "$OFV_MAX_HELPER_BYTES" <&"$fd" >"$dst" || { exec {fd}<&-; return 1; }
+  exec {fd}<&-
+
+  chown root:root -- "$dst" || return 1
+  chmod 0755 -- "$dst" || return 1
+
+  got=$(ofv_digest "$dst") || return 1
+  if [[ $got != "$want" ]]; then
+    echo "$h does not match the digest committed in ofv-setup." >&2
+    echo "  reviewed: $want" >&2
+    echo "  found:    $got" >&2
+    echo "Nothing was installed. If you changed it on purpose, review it and refresh" >&2
+    echo "the table: \"$here/ofv-setup\" digests" >&2
+    return 1
+  fi
+}
+
 do_install() {
   local helpers_only=$1 h f base keep
 
   require_root install
 
+  # Under sudo the checkout belongs to the invoking user; run directly as root
+  # it belongs to root. Anything else owns files this installer should not read.
+  owner_uid=0
+  if [[ ${SUDO_UID-} =~ ^[0-9]+$ ]]; then
+    owner_uid=$SUDO_UID
+  fi
+
+  ofv_trusted_dir "$OFV_STAGE_PARENT" || {
+    echo "$OFV_STAGE_PARENT is not root-owned all the way up from /. Refusing to stage there." >&2
+    exit 1
+  }
+  trap cleanup_stage EXIT
+  stage=$(mktemp -d -- "$OFV_STAGE_PARENT/.omarchy-openfortivpn.stage.XXXXXX") || exit 1
+  chmod 0700 -- "$stage" || exit 1
+
+  # Stage the whole allowlist before installing any of it, so a helper that
+  # fails its digest leaves the previous install untouched rather than half
+  # replaced.
   for h in "${OFV_ROOT_HELPERS[@]}"; do
-    [[ -f $here/$h ]] || {
-      echo "Missing $here/$h -- is this a complete checkout?" >&2
-      exit 1
-    }
+    stage_helper "$h" || exit 1
   done
 
   install -d -o root -g root -m 0755 -- "$OFV_HELPER_DIR" || exit 1
+  ofv_trusted_dir "$OFV_HELPER_DIR" || {
+    echo "$OFV_HELPER_DIR is not owned by root only. Remove it by hand and re-run." >&2
+    exit 1
+  }
+
+  # Only staged bytes from here on. $stage is root-only inside a root-only
+  # chain, so these copies are the ones that were hashed.
   for h in "${OFV_ROOT_HELPERS[@]}"; do
-    install -o root -g root -m 0755 -T -- "$here/$h" "$OFV_HELPER_DIR/$h" || exit 1
+    install -o root -g root -m 0755 -T -- "$stage/$h" "$OFV_HELPER_DIR/$h" || exit 1
     echo "Installed $OFV_HELPER_DIR/$h"
   done
 
@@ -84,6 +303,7 @@ do_install() {
   fi
 
   # Run the copy that was just installed, not the one in the checkout.
+  ofv_root_owned "$OFV_HELPER_DIR/ofv-deps-root" file || exit 1
   "$OFV_HELPER_DIR/ofv-deps-root"
 }
 
@@ -115,15 +335,56 @@ do_uninstall() {
   echo "Profiles in /etc/openfortivpn and the openfortivpn package are untouched."
 }
 
+# yes   -- installed, root-owned, and hashing to the reviewed digests
+# stale -- installed but different bytes, so the plugin was updated and setup
+#          has not been re-run
+# no    -- not installed, or not trustworthy
+#
+# ofv-lib answers the same question for the panel by comparing the installed
+# copies against the checkout. That is a "is the install current" check with no
+# trust attached; this one reports against the digests reviewed with the
+# installer, which is what install itself enforces.
+helpers_state() {
+  local h got
+  ofv_trusted_dir "$OFV_HELPER_DIR" || { echo no; return; }
+  for h in "${OFV_ROOT_HELPERS[@]}"; do
+    ofv_root_owned "$OFV_HELPER_DIR/$h" file || { echo no; return; }
+    [[ -x $OFV_HELPER_DIR/$h ]] || { echo no; return; }
+  done
+  for h in "${OFV_ROOT_HELPERS[@]}"; do
+    got=$(ofv_digest "$OFV_HELPER_DIR/$h") || { echo stale; return; }
+    [[ $got == "${OFV_ROOT_HELPER_DIGESTS[$h]-}" ]] || { echo stale; return; }
+  done
+  echo yes
+}
+
 do_status() {
-  printf 'helpers=%s\n' "$(ofv_helpers_state)"
+  printf 'helpers=%s\n' "$(helpers_state)"
   printf 'directory=%s\n' "$OFV_HELPER_DIR"
-  printf 'plugin=%s\n' "$OFV_PLUGIN_DIR"
+  printf 'plugin=%s\n' "$here"
   if command -v openfortivpn >/dev/null 2>&1; then
     printf 'openfortivpn=yes\n'
   else
     printf 'openfortivpn=no\n'
   fi
+}
+
+# Maintainer command. Prints the digest table for the checkout as it stands, to
+# be pasted over the one above once the *-root changes have been reviewed. It
+# reads the checkout unprivileged and installs nothing -- refreshing the table
+# is an editing step in a commit somebody reviews, not something install does
+# for itself, which would make the table worth exactly nothing.
+do_digests() {
+  local h got
+  echo "readonly -A OFV_ROOT_HELPER_DIGESTS=("
+  for h in "${OFV_ROOT_HELPERS[@]}"; do
+    got=$(ofv_digest "$here/$h") || {
+      echo "Missing $here/$h -- is this a complete checkout?" >&2
+      exit 1
+    }
+    printf '  [%s]=%s\n' "$h" "$got"
+  done
+  echo ")"
 }
 
 case "${1:-}" in
@@ -136,5 +397,6 @@ case "${1:-}" in
     ;;
   uninstall) do_uninstall ;;
   status) do_status ;;
+  digests) do_digests ;;
   *) usage; exit 2 ;;
 esac

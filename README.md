@@ -53,9 +53,13 @@ rather than `pkexec`.
 [Privileges](#privileges) for why.
 
 Re-run the same command after `omarchy plugin update` — the panel says so when
-the installed helpers no longer match the plugin. `sudo ./ofv-setup status`
-reports the current state, and `sudo ./ofv-setup install --helpers-only` skips
-the package.
+the installed helpers no longer match the plugin. `./ofv-setup status` reports
+the current state, and `sudo ./ofv-setup install --helpers-only` skips the
+package.
+
+`ofv-setup` installs a helper only if its bytes hash to a digest committed in
+`ofv-setup` itself, so a checkout tampered with between download and setup
+installs nothing. See [Privileges](#privileges).
 
 ## Requirements
 
@@ -120,6 +124,40 @@ The bootstrap cannot come from the panel for the same reason: a button that
 installed those helpers would itself have to run checkout code as root, which is
 the hole it exists to close. Typing `sudo ./ofv-setup install` makes installing
 privileged code a deliberate act you can inspect first, and it happens once.
+
+### What the install step itself has to survive
+
+Typing the command is not on its own enough, because `sudo ./ofv-setup install`
+is root running out of the same user-writable checkout, for as long as the
+password prompt and the package install take. Anything running as you during
+that window could otherwise swap a helper after it was checked and have its own
+code installed root-owned — and then executed through `pkexec` later. So:
+
+- **`ofv-setup` sources nothing.** Not `ofv-lib`, not anything else out of the
+  checkout. The constants and trust checks it needs are inlined, duplicated from
+  `ofv-lib` on purpose. Its shebang is `#!/bin/bash -p`, which stops bash
+  reading `BASH_ENV` or importing exported functions — the same rule applied to
+  the shell itself.
+- **It carries the SHA-256 of each helper**, committed in the file and reviewed
+  with it. Pathnames inside a directory you can write prove nothing about the
+  bytes at the other end of them; a digest does.
+- **Each source is opened exactly once and never reopened.** The pathname is
+  `lstat`ed and has to be a regular file, owned by root or by you, not
+  group- or world-writable, with one hard link; the descriptor that the open
+  actually returned has to report the same device and inode, which is how a
+  symlink or a mid-check swap gets caught without an `O_NOFOLLOW` bash does not
+  have. The bytes are then read *off that descriptor*.
+- **They are staged before anything is installed.** The copies land in a
+  `0700` directory under `/usr/local/lib`, root-owned all the way up from `/`
+  and so out of reach from the moment they exist. The digest is taken there, and
+  what gets installed is the staged copy — not a fresh read of the checkout.
+- **A mismatch installs nothing at all.** The whole allowlist is staged and
+  verified before the first file is installed, so a failure leaves the previous
+  install exactly as it was rather than half replaced.
+
+Editing a `*-root` script therefore means refreshing that table:
+`./ofv-setup digests` prints it ready to paste. A forgotten refresh is a failed
+install with a message saying so, never a silent one.
 
 ### How a profile crosses the boundary
 
@@ -309,7 +347,7 @@ sudo rm -rf /etc/openfortivpn
 | `ofv-unit` | `systemctl start/stop/enable/disable` |
 | `ofv-pick` | File picker + config sanity check |
 | `ofv-lib` | Shared unprivileged code: helper resolution, trust checks |
-| `ofv-setup` | One-time `sudo` step that installs the `*-root` helpers |
+| `ofv-setup` | One-time `sudo` step that stages and installs the `*-root` helpers |
 | `ofv-install` → `ofv-install-root` | Import, via `pkexec` |
 | `ofv-rename` → `ofv-rename-root` | Rename, via `pkexec` |
 | `ofv-remove` → `ofv-remove-root` | Delete, via `pkexec` |
@@ -319,7 +357,9 @@ The four `*-root` scripts run from `/usr/local/lib/omarchy-openfortivpn/`, not
 from the plugin folder; `ofv-setup` is what puts them there. They are the
 security boundary, so they are also self-contained — none of them sources
 `ofv-lib`, because a privileged script that read a library out of a
-user-writable checkout would be the same problem in a different shape.
+user-writable checkout would be the same problem in a different shape. Neither
+does `ofv-setup`, which runs as root out of that same checkout; see
+[What the install step itself has to survive](#what-the-install-step-itself-has-to-survive).
 
 They re-validate every argument rather than trusting the caller, because
 `pkexec` hands them a caller-controlled argv. Profile names are restricted to
@@ -349,7 +389,10 @@ Saving a file under `~/.config/omarchy/plugins/` reloads the plugin, and that is
 enough for the unprivileged shell scripts. **Editing a `*-root` script is
 different:** the widget runs the copy under `/usr/local/lib/omarchy-openfortivpn/`,
 so re-run `sudo ./ofv-setup install` to push your change across. The panel
-notices the mismatch and tells you to. **Editing the QML is different again:** Quickshell caches
+notices the mismatch and tells you to. That re-run will refuse the edited helper
+until you also refresh the digest table in `ofv-setup` — `./ofv-setup digests`
+prints the block to paste. Re-reviewing a privileged script when it changes is
+the point of the table, so the refresh belongs in the same commit as the edit. **Editing the QML is different again:** Quickshell caches
 compiled QML, and a hot reload can keep serving the old component — a newly
 added control simply will not appear. Run `omarchy restart shell` after QML
 changes.

@@ -1,13 +1,15 @@
 #!/bin/bash
 # shellcheck shell=bash
 #
-# Shared, unprivileged code, sourced by the wrapper scripts and by ofv-setup.
+# Shared, unprivileged code, sourced by the wrapper scripts.
 #
-# The *-root scripts deliberately do NOT source this. They are the only code
-# that ever runs with privilege, so everything they need lives in the single
-# file ofv-setup copies into the root-owned directory -- a root script that
-# sourced a library out of the plugin checkout would just be the same
-# user-writable-code-as-root problem wearing a different hat.
+# Nothing that runs as root sources this. The *-root scripts do not, and neither
+# does ofv-setup: a privileged script that read a library out of the plugin
+# checkout would just be the same user-writable-code-as-root problem wearing a
+# different hat. Everything the *-root scripts need is in the single file
+# ofv-setup copies into the root-owned directory, and ofv-setup carries its own
+# inlined copy of the few constants and checks below. The duplication is the
+# price of the boundary, and it is cheap: keep the two in step by hand.
 
 # Where the privileged half of the plugin lives once `sudo ofv-setup install`
 # has put it there.
@@ -21,8 +23,9 @@
 readonly OFV_HELPER_DIR=/usr/local/lib/omarchy-openfortivpn
 
 # Every one of these is a pkexec entry point, and every one of them is installed
-# by ofv-setup. Keep the list and the directory contents in step: anything else
-# found there is stale and gets removed on install.
+# by ofv-setup, which holds the authoritative copy of this list along with the
+# digest each helper has to match. Keep the list and the directory contents in
+# step: anything else found there is stale and gets removed on install.
 readonly OFV_ROOT_HELPERS=(
   ofv-install-root
   ofv-rename-root
@@ -101,6 +104,12 @@ ofv_digest() {
 # stale -- installed but a different version, so `omarchy plugin update` ran
 #          and setup has not been re-run
 # no   -- not installed, or not trustworthy
+#
+# This compares the installed copies against the checkout, which answers "is the
+# install current" for the panel and nothing more. It is not a trust decision:
+# both sides of the comparison are readable by the user, and the checkout side
+# is writable by them. The decision that matters is made by ofv-setup, against
+# the digests committed in it, and `ofv-setup status` reports on that.
 ofv_helpers_state() {
   local h a b
   ofv_trusted_dir "$OFV_HELPER_DIR" || { echo no; return; }
