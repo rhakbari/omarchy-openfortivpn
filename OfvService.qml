@@ -82,6 +82,23 @@ Item {
     return false
   }
 
+  // Live tunnel throughput, sampled once a second from the ppp interface's
+  // sysfs counters while a tunnel is up. Rates are bytes/sec; each history
+  // holds the last trafficSamples rates, oldest first.
+  property int trafficSamples: 60
+  property real rxRate: 0
+  property real txRate: 0
+  property real rxTotal: 0
+  property real txTotal: 0
+  property var rxHistory: []
+  property var txHistory: []
+  property var _lastTraffic: null
+  readonly property string trafficIface: {
+    var iface = String(connectionInfo["interface"] || "")
+    return /^[A-Za-z0-9._-]{1,15}$/.test(iface) ? iface : ""
+  }
+  onTrafficIfaceChanged: resetTraffic()
+
   signal importReady(string path, string suggestedName)
   signal dependenciesInstalled()
 
@@ -186,6 +203,44 @@ Item {
     var setupPath = info["setup"] || ""
     setupCommand = setupPath === "" ? "" : 'sudo "' + setupPath + '" install'
     depsChecked = true
+  }
+
+  function resetTraffic() {
+    _lastTraffic = null
+    rxRate = 0; txRate = 0; rxTotal = 0; txTotal = 0
+    rxHistory = []; txHistory = []
+  }
+
+  function pushSample(history, value) {
+    var out = history.slice(Math.max(0, history.length - trafficSamples + 1))
+    out.push(value)
+    return out
+  }
+
+  function parseTraffic(text, iface) {
+    if (iface !== trafficIface) return
+    var f = String(text || "").trim().split(/\s+/)
+    var rx = parseFloat(f[0]), tx = parseFloat(f[1])
+    if (f.length < 2 || !isFinite(rx) || !isFinite(tx)) return
+    var now = Date.now()
+    var last = _lastTraffic
+    _lastTraffic = { rx: rx, tx: tx, at: now }
+    rxTotal = rx; txTotal = tx
+    if (!last) return
+    var dt = (now - last.at) / 1000
+    // A counter that went backwards means the link was recreated: restart.
+    if (dt <= 0 || rx < last.rx || tx < last.tx) return
+    rxRate = (rx - last.rx) / dt
+    txRate = (tx - last.tx) / dt
+    rxHistory = pushSample(rxHistory, rxRate)
+    txHistory = pushSample(txHistory, txRate)
+  }
+
+  function formatBytes(bytes, suffix) {
+    var units = ["B", "KB", "MB", "GB", "TB"]
+    var v = Math.max(0, bytes || 0), i = 0
+    while (v >= 1000 && i < units.length - 1) { v /= 1000; i++ }
+    return (i === 0 ? Math.round(v) : v.toFixed(v < 10 ? 1 : 0)) + " " + units[i] + (suffix || "")
   }
 
   function refresh() {
@@ -311,6 +366,16 @@ Item {
   }
 
   Process {
+    id: trafficProcess
+    property string iface: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: service.parseTraffic(service.boundedText(text, 256), trafficProcess.iface)
+    }
+    stderr: StdioCollector { waitForEnd: true }
+  }
+
+  Process {
     id: detailsProcess
     stdout: StdioCollector {
       waitForEnd: true
@@ -391,6 +456,20 @@ Item {
     repeat: true
     triggeredOnStart: true
     onTriggered: service.refresh()
+  }
+  Timer {
+    interval: 1000
+    running: service.connectedCount > 0 && service.trafficIface !== ""
+    repeat: true
+    triggeredOnStart: true
+    onRunningChanged: if (!running) service.resetTraffic()
+    onTriggered: {
+      if (trafficProcess.running) return
+      var base = "/sys/class/net/" + service.trafficIface + "/statistics/"
+      trafficProcess.iface = service.trafficIface
+      trafficProcess.command = ["cat", base + "rx_bytes", base + "tx_bytes"]
+      trafficProcess.running = true
+    }
   }
   // Settling delay: systemd needs a moment before its state reflects the action.
   Timer { id: refreshDelay; interval: 700; onTriggered: service.refresh() }

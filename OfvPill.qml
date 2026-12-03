@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Compact pill button used for the per-profile row actions.
 //
@@ -12,8 +13,8 @@ Rectangle {
   required property color foreground
   required property color dim
   required property string fontFamily
-  property color accentColor: Color.accent
-  property color urgentColor: Color.urgent
+  property color accentColor: Commons.Color.accent
+  property color urgentColor: Commons.Color.urgent
   property string label: ""
   property string tone: "normal"
   property bool filled: false

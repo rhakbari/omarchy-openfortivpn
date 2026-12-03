@@ -5,6 +5,7 @@ import Quickshell
 // IpcHandler is provided by Quickshell.Io.
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // FortiVPN bar widget.
@@ -43,8 +44,8 @@ Panel {
   // default plugin's icon; bar.foreground does neither, which was the bug.
   readonly property color foreground: barForeground
   readonly property color dim: Qt.darker(foreground, 1.55)
-  readonly property color accent: Color.accent
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   readonly property string profileFilter: String(settings.profile || "").trim()
@@ -239,7 +240,7 @@ Panel {
     open: root.opened
     focusTarget: keys
     contentWidth: panel.fittedContentWidth(Style.space(440))
-    contentHeight: panel.fittedContentHeight(content.implicitHeight, Style.space(560))
+    contentHeight: panel.fittedContentHeight(content.implicitHeight, Style.space(820))
 
     PanelKeyCatcher {
       id: keys
@@ -500,6 +501,23 @@ Panel {
               label: "DNS"; value: root.connectionInfo["dns"] || "—"
             }
 
+            OfvTrafficGraph {
+              foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
+              lineColor: root.accent
+              label: "Receiving"
+              rateText: service.formatBytes(service.rxRate, "/s") + "  ·  " + service.formatBytes(service.rxTotal)
+              history: service.rxHistory
+              samples: service.trafficSamples
+            }
+            OfvTrafficGraph {
+              foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
+              lineColor: root.foreground
+              label: "Transmitting"
+              rateText: service.formatBytes(service.txRate, "/s") + "  ·  " + service.formatBytes(service.txTotal)
+              history: service.txHistory
+              samples: service.trafficSamples
+            }
+
             Item { width: 1; height: Style.space(2) }
             PanelSeparator { width: parent.width; foreground: root.foreground }
           }
@@ -715,7 +733,7 @@ Panel {
           width: Math.min(parent.width - Style.space(24), Style.space(340))
           height: importColumn.implicitHeight + Style.space(30)
           radius: Style.cornerRadius > 0 ? Style.space(8) : Style.space(3)
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           border.width: 1
           border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
 
@@ -821,7 +839,7 @@ Panel {
           width: Math.min(parent.width - Style.space(24), Style.space(340))
           height: renameColumn.implicitHeight + Style.space(30)
           radius: Style.cornerRadius > 0 ? Style.space(8) : Style.space(3)
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           border.width: 1
           border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
 
@@ -932,7 +950,7 @@ Panel {
           width: Math.min(parent.width - Style.space(24), Style.space(320))
           height: deleteColumn.implicitHeight + Style.space(30)
           radius: Style.cornerRadius > 0 ? Style.space(8) : Style.space(3)
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           border.width: 1
           border.color: Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.45)
 

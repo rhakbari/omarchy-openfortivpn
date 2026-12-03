@@ -223,6 +223,10 @@ Left-click the shield icon in the bar to open the panel.
 - **Trash icon** — disconnects, clears the boot setting, and deletes the config.
 - **Import profile** — opens the desktop file picker, checks the file really is
   an openfortivpn config, then lets you name it before installing.
+- **Tunnel section** — while connected, shows the interface, addresses, DNS,
+  and live receiving/transmitting speeds with a one-minute graph for each.
+  Speeds come from the ppp interface's counters in
+  `/sys/class/net/<iface>/statistics`, read unprivileged once a second.
 
 Keyboard, while the panel has focus:
 
@@ -343,6 +347,7 @@ sudo rm -rf /etc/openfortivpn
 | `BarWidget.qml` | Panel and bar icon |
 | `OfvService.qml` | State, polling, and process plumbing |
 | `OfvPill.qml`, `OfvInfoRow.qml`, `OfvActionButton.qml` | Themed controls |
+| `OfvTrafficGraph.qml` | Speed label and sparkline for one traffic direction |
 | `ofv-query` | Unprivileged status reads (profile list, tunnel details) |
 | `ofv-unit` | `systemctl start/stop/enable/disable` |
 | `ofv-pick` | File picker + config sanity check |
