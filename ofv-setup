@@ -63,6 +63,7 @@ readonly OFV_MAX_HELPER_BYTES=1048576
 # directory is stale and gets removed.
 readonly OFV_ROOT_HELPERS=(
   ofv-install-root
+  ofv-edit-root
   ofv-rename-root
   ofv-remove-root
   ofv-deps-root
@@ -79,6 +80,7 @@ readonly OFV_ROOT_HELPERS=(
 # failed install, never a silent one.
 readonly -A OFV_ROOT_HELPER_DIGESTS=(
   [ofv-install-root]=d293fe8d2e10bc331876e25f6609ae2e118a31cef5e35fe71542571af28ce0bb
+  [ofv-edit-root]=a9fef13236f82db2d258c5da3bc9967157166a5ce30b5293c24800b846646363
   [ofv-rename-root]=7243947307714ad058b5c39be8e96db66562055c0673ba89f170439c609c4175
   [ofv-remove-root]=28476ecb79dacba367c8fd0105b5525a309cbf29abb8ea8eb19c75c47ab0f48c
   [ofv-deps-root]=cae7d2e102b982204a0b8c628781f3fc6b2d84c21b351e3be58a8eb74f4b68ef

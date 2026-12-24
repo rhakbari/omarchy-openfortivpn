@@ -38,16 +38,34 @@ case $action in
     fi
     # Generous ceiling: this window has to cover the polkit prompt (the user
     # typing a password) plus the SSL handshake and pppd negotiation.
-    timeout --signal=TERM --kill-after=5s 180s systemctl start "$unit"
+    since=$(date +%s)
+    message=$(timeout --signal=TERM --kill-after=5s 180s systemctl start "$unit" 2>&1)
     status=$?
     if ((status == 124)); then
       echo "Timed out bringing up ${name}." >&2
       exit 124
     fi
     if ((status != 0)); then
-      # The unit's own journal explains the failure far better than systemctl's
-      # exit code does; surface the last few lines to the panel.
-      journalctl -u "$unit" -n 6 --no-pager --output=cat 2>/dev/null | tail -6 >&2
+      # Only this attempt's log: after a declined prompt there is none, and an
+      # older failure would be misleading.
+      log=$(journalctl -u "$unit" --since "@$since" --no-pager --output=cat 2>/dev/null)
+
+      # openfortivpn waits 50 seconds for a SAML login and exits; systemd then
+      # restarts it and it waits again. Not a failure: the user is still busy
+      # signing in, and the panel keeps showing the profile as waiting.
+      if [[ $log == *"Finally failed to retrieve SAML"* &&
+        $(systemctl is-active "$unit" 2>/dev/null) == "activating" ]]; then
+        exit 0
+      fi
+
+      # openfortivpn's own errors explain the failure far better than
+      # systemctl's exit code does, and better than whatever the automatic
+      # restart has logged since.
+      errors=$(grep -E '^(ERROR|WARN):' <<<"$log" | tail -4)
+      printf '%s\n' "${errors:-$message}" >&2
+      if [[ $log == *"Failed to bind socket to port"* ]]; then
+        echo "Another program is using the SAML sign-in port. Quit FortiClient if it is open, then try again." >&2
+      fi
       exit "$status"
     fi
     ;;

@@ -26,11 +26,30 @@ list_profile_names() {
   done
 }
 
-# name <TAB> active-state <TAB> unit-file-state, one profile per line.
+# The sign-in URL of a unit that is waiting for a SAML login, or nothing.
+#
+# openfortivpn announces it in its log and then blocks until the browser comes
+# back, so the journal is the only unprivileged place it appears. Limiting the
+# read to one invocation keeps an old URL from resurfacing. The result gets
+# opened in a browser, hence the strict pattern.
+login_url() {
+  local invocation=$1 log url
+  [[ $invocation =~ ^[0-9a-f]{32}$ ]] || return 0
+  log=$(timeout 3s journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -n 50 -o cat --no-pager 2>/dev/null |
+    grep -E 'Authenticate at |Processing HTTP SAML|Failed to process request')
+  # A request being processed means the login already came back.
+  [[ ${log##*$'\n'} != *"Processing HTTP SAML"* ]] || return 0
+  url=$(sed -n "s/^.*Authenticate at '\(.*\)'.*$/\1/p" <<<"$log" | tail -1)
+  [[ $url =~ ^https://[A-Za-z0-9.:_-]+/remote/saml/start\?redirect=1(\&realm=[A-Za-z0-9%._~+-]*)?$ ]] || return 0
+  printf '%s' "$url"
+}
+
+# name <TAB> active-state <TAB> unit-file-state <TAB> sign-in URL, one profile
+# per line. The URL is empty unless the profile is waiting for a SAML login.
 cmd_list() {
   local -a names=() units=()
-  local name line id cur_id="" cur_active="" cur_enabled=""
-  local -A active=() enabled=()
+  local name line id url cur_id="" cur_active="" cur_enabled="" cur_invocation=""
+  local -A active=() enabled=() invocation=()
 
   while IFS= read -r name; do names+=("$name"); done < <(list_profile_names)
   ((${#names[@]})) || return 0
@@ -60,24 +79,29 @@ cmd_list() {
         ;;
       ActiveState=*)   cur_active=${line#ActiveState=} ;;
       UnitFileState=*) cur_enabled=${line#UnitFileState=} ;;
+      InvocationID=*)  cur_invocation=${line#InvocationID=} ;;
       "")
         if [[ -n $cur_id && -n ${profile_of[$cur_id]:-} ]]; then
           active[${profile_of[$cur_id]}]=${cur_active:-unknown}
           enabled[${profile_of[$cur_id]}]=${cur_enabled:-disabled}
+          invocation[${profile_of[$cur_id]}]=$cur_invocation
         fi
-        cur_id=""; cur_active=""; cur_enabled=""
+        cur_id=""; cur_active=""; cur_enabled=""; cur_invocation=""
         ;;
     esac
-  done < <(timeout 4s systemctl show "${units[@]}" -p Id -p ActiveState -p UnitFileState 2>/dev/null)
+  done < <(timeout 4s systemctl show "${units[@]}" -p Id -p ActiveState -p UnitFileState -p InvocationID 2>/dev/null)
 
   # systemctl does not emit a trailing blank line, so flush the last block.
   if [[ -n $cur_id && -n ${profile_of[$cur_id]:-} ]]; then
     active[${profile_of[$cur_id]}]=${cur_active:-unknown}
     enabled[${profile_of[$cur_id]}]=${cur_enabled:-disabled}
+    invocation[${profile_of[$cur_id]}]=$cur_invocation
   fi
 
   for name in "${names[@]}"; do
-    printf '%s\t%s\t%s\n' "$name" "${active[$name]:-unknown}" "${enabled[$name]:-disabled}"
+    url=""
+    [[ ${active[$name]:-} == activating ]] && url=$(login_url "${invocation[$name]:-}")
+    printf '%s\t%s\t%s\t%s\n' "$name" "${active[$name]:-unknown}" "${enabled[$name]:-disabled}" "$url"
   done
 }
 
