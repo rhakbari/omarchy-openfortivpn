@@ -21,7 +21,7 @@ along with the widget's privileged helpers.
 ## Installation
 
 ```bash
-omarchy plugin add https://github.com/YOUR-GITHUB-USER/omarchy-openfortivpn.git --enable
+omarchy plugin add https://github.com/rhakbari/omarchy-openfortivpn.git --enable
 ```
 
 The manifest places the widget on the right side of the bar. To put it
@@ -63,6 +63,7 @@ installs nothing. See [Privileges](#privileges).
 
 ## Requirements
 
+- Omarchy 4.5 or newer
 - systemd and a running polkit agent (Omarchy's shell provides one)
 - `openfortivpn` — installed for you by `sudo ./ofv-setup install`, or by hand
   with `sudo pacman -S openfortivpn`
@@ -171,6 +172,13 @@ The root half stages that stream once inside `/etc/openfortivpn`, then checks
 size, digest and `host =` against *that staged copy* — the same bytes it goes on
 to install, rather than a path it would have to open again and might find
 changed. A digest mismatch installs nothing. Both halves cap the read at 1 MiB.
+
+Every setting in the profile must also be on a fixed list that describes the
+connection: gateway, credentials, certificates, TLS, routes and DNS. openfortivpn
+runs as root and has settings that load, run or write a file the profile names
+(`pppd-plugin`, `pppd-call`, `pppd-log`, `pinentry`), so a profile using one of
+those, or any setting not on the list, is refused. `user-cert` and `user-key` must
+be file paths, because a `pkcs11:` address can name a module to load.
 
 ### How editing crosses it
 
@@ -308,7 +316,7 @@ Stored in this widget's entry in `~/.config/omarchy/shell.json`.
 | --- | ---: | --- |
 | `profile` | empty | Show only this one profile. Empty lists all of them. |
 | `refreshIntervalSec` | `5` | Status poll interval, clamped to 2–300. |
-| `showLabel` | `false` | Show the connected profile's name next to the bar icon. |
+| `showLabel` | `false` | Show the connected profile's name next to the bar icon. Horizontal bars only. |
 
 ```bash
 omarchy bar set rhakbari.openfortivpn showLabel true
@@ -446,8 +454,8 @@ compiled QML, and a hot reload can keep serving the old component — a newly
 added control simply will not appear. Run `omarchy restart shell` after QML
 changes.
 
-`tests/edit-root.sh` checks `ofv-edit-root` against a scratch directory, without
-root.
+`tests/edit-root.sh` and `tests/install-root.sh` check the edit and import helpers
+against a scratch directory, without root.
 
 Validate the manifest before publishing:
 

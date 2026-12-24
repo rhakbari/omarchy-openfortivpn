@@ -22,13 +22,14 @@ Rectangle {
   border.color: dim
   opacity: enabled ? 1 : 0.45
 
-  Behavior on color { ColorAnimation { duration: 90 } }
+  Behavior on color { ColorAnimation { duration: Style.duration(90) } }
 
   Row {
     anchors.centerIn: parent
     spacing: Style.space(8)
 
     Text {
+      textFormat: Text.PlainText
       anchors.verticalCenter: parent.verticalCenter
       visible: button.iconText !== ""
       text: button.iconText

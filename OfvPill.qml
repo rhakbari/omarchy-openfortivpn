@@ -41,7 +41,7 @@ Rectangle {
     : (tone === "normal" ? dim : Qt.rgba(toneColor.r, toneColor.g, toneColor.b, 0.5))
   opacity: enabled ? 1 : 0.4
 
-  Behavior on color { ColorAnimation { duration: 90 } }
+  Behavior on color { ColorAnimation { duration: Style.duration(90) } }
 
   Text {
     id: labelItem

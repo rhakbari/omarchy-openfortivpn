@@ -1,9 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import Quickshell
-// IpcHandler is provided by Quickshell.Io.
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -211,7 +208,9 @@ Panel {
   implicitHeight: button.implicitHeight
   onOpenedChanged: if (opened) { refresh(); Qt.callLater(function() { keys.forceActiveFocus() }) }
 
-  IpcHandler {
+  // ShellIpc rather than a plain IpcHandler: every monitor's bar has its own copy
+  // of this widget, and only one of them may answer the target.
+  Commons.ShellIpc {
     target: root.ipcTarget
     function open(): void { root.open() }
     function close(): void { root.close() }
@@ -250,39 +249,29 @@ Panel {
     }
   }
 
+  TextMetrics {
+    id: nameMetrics
+    font.family: root.fontFamily
+    font.pixelSize: Style.bar.iconFont
+    text: button.labelText
+  }
+
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
     slotSize: Style.bar.statusSlot
     tooltipText: root.tooltip
-    iconComponent: Component {
-      Item {
-        Row {
-          anchors.centerIn: parent
-          spacing: Style.space(5)
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.barIcon
-            color: root.connectedCount > 0 ? root.accent
-              : root.anyFailed ? root.urgent
-              : root.foreground
-            opacity: root.connectedCount > 0 || root.anyFailed ? 1 : 0.55
-            font.family: root.fontFamily
-            font.pixelSize: Style.bar.iconFont
-          }
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            visible: root.showLabel && root.connectedCount > 0
-            text: root.activeName
-            textFormat: Text.PlainText
-            color: root.accent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-          }
-        }
-      }
-    }
+    text: root.barIcon
+    // A vertical bar is only as wide as an icon, so the name stays in the tooltip.
+    labelText: root.showLabel && root.connectedCount > 0 && !vertical ? root.activeName : ""
+    // Omarchy 4.5 does not widen the button for its label; 4.6 does. Setting the
+    // width here gives both the same result.
+    fixedWidth: vertical ? -1
+      : slotSize + (labelText === "" ? 0 : Math.ceil(nameMetrics.advanceWidth) + Style.space(6))
+    foreground: root.connectedCount > 0 ? root.accent
+      : root.anyFailed ? root.urgent
+      : Qt.alpha(root.foreground, 0.55)
     onPressed: function(code) { if (code === Qt.LeftButton) root.toggle() }
   }
 
@@ -294,8 +283,8 @@ Panel {
     open: root.opened
     focusTarget: keys
     contentWidth: panel.fittedContentWidth(Style.space(440))
-    contentHeight: panel.fittedContentHeight(service.editingName === "" ? content.implicitHeight
-      : Math.max(content.implicitHeight, editColumn.implicitHeight + Style.space(54)), Style.space(820))
+    contentHeight: panel.fittedContentHeight(service.editingName === "" ? panelContent.implicitHeight
+      : Math.max(panelContent.implicitHeight, editColumn.implicitHeight + Style.space(54)), Style.space(820))
 
     PanelKeyCatcher {
       id: keys
@@ -313,13 +302,13 @@ Panel {
       Flickable {
         anchors.fill: parent
         contentWidth: width
-        contentHeight: content.implicitHeight
+        contentHeight: panelContent.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         Column {
-          id: content
+          id: panelContent
           width: parent.width
           spacing: Style.space(12)
 
@@ -329,6 +318,7 @@ Panel {
             implicitHeight: Math.max(heroIcon.implicitHeight, heroLabels.implicitHeight, refreshBtn.height)
 
             Text {
+              textFormat: Text.PlainText
               id: heroIcon
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
@@ -348,6 +338,7 @@ Panel {
               spacing: Style.space(2)
 
               Text {
+                textFormat: Text.PlainText
                 width: parent.width
                 text: "FortiVPN"
                 color: root.foreground
@@ -382,6 +373,7 @@ Panel {
               border.width: 1
               border.color: root.dim
               Text {
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: root.iconRefresh
                 color: root.foreground
@@ -594,7 +586,7 @@ Panel {
               readonly property var profile: modelData
               readonly property bool busy: root.busyName === profile.name
 
-              width: content.width
+              width: panelContent.width
               implicitHeight: cardRow.implicitHeight + Style.space(18)
               radius: Style.cornerRadius > 0 ? Style.space(6) : Style.space(3)
               color: profile.active
@@ -610,8 +602,8 @@ Panel {
                   : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
               opacity: card.busy ? 0.55 : 1
 
-              Behavior on color { ColorAnimation { duration: 110 } }
-              Behavior on opacity { NumberAnimation { duration: 110 } }
+              Behavior on color { ColorAnimation { duration: Style.duration(110) } }
+              Behavior on opacity { NumberAnimation { duration: Style.duration(110) } }
 
               MouseArea { id: cardMouse; anchors.fill: parent; hoverEnabled: true }
 
@@ -627,8 +619,8 @@ Panel {
                 // Status dot -- the fastest read of state in the whole panel.
                 Rectangle {
                   Layout.alignment: Qt.AlignVCenter
-                  width: Style.space(8)
-                  height: Style.space(8)
+                  implicitWidth: Style.space(8)
+                  implicitHeight: Style.space(8)
                   radius: width / 2
                   color: profile.active ? root.accent
                     : profile.failed ? root.urgent
@@ -636,7 +628,8 @@ Panel {
                     : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.28)
 
                   SequentialAnimation on opacity {
-                    running: profile.connecting
+                    running: profile.connecting && !Style.reduceMotion
+                    alwaysRunToEnd: true
                     loops: Animation.Infinite
                     NumberAnimation { from: 1.0; to: 0.25; duration: 620 }
                     NumberAnimation { from: 0.25; to: 1.0; duration: 620 }
@@ -824,6 +817,7 @@ Panel {
             spacing: Style.space(11)
 
             Text {
+              textFormat: Text.PlainText
               width: parent.width
               text: "Name this profile"
               color: root.foreground
@@ -862,6 +856,7 @@ Panel {
             }
 
             Text {
+              textFormat: Text.PlainText
               visible: root.importName !== "" && !root.importNameValid
               width: parent.width
               text: "Use letters, digits, dot, dash or underscore only."
@@ -930,6 +925,7 @@ Panel {
             spacing: Style.space(11)
 
             Text {
+              textFormat: Text.PlainText
               width: parent.width
               text: "Rename profile"
               color: root.foreground
@@ -970,6 +966,7 @@ Panel {
             }
 
             Text {
+              textFormat: Text.PlainText
               visible: root.renameName.trim() !== "" && !root.renameNameValid
                 && root.renameName.trim() !== root.renameOldName
               width: parent.width
@@ -1130,6 +1127,7 @@ Panel {
             }
 
             Text {
+              textFormat: Text.PlainText
               width: parent.width
               text: root.editProblem !== "" ? root.editProblem : "Changes apply the next time this profile connects."
               color: root.editProblem !== "" ? root.urgent : root.dim
