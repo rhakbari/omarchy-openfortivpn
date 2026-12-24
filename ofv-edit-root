@@ -1,0 +1,144 @@
+#!/bin/bash
+
+# Root half of profile editing, reached only through pkexec. One process both
+# reads and writes, so one authorization covers opening the form and saving it.
+#
+#   stdout:  key=value for each editable setting, then "ready"
+#   stdin:   key=value for each setting to store, then "commit"
+#
+# EOF before "commit" means the form was cancelled, and nothing is written.
+#
+# Only the keys below can be read or set. That is a security boundary, not a
+# convenience: openfortivpn also accepts keys such as pppd-plugin and pinentry
+# that make it load or run a file of the config's choosing as root. The stored
+# password is never sent out, only whether there is one.
+
+set -uo pipefail
+export LC_ALL=C
+
+readonly conf_dir=/etc/openfortivpn
+readonly max_bytes=1048576
+readonly idle_seconds=600
+readonly keys=(host port username password realm trusted-cert saml-login)
+
+fail() {
+  echo "$1" >&2
+  exit "${2:-2}"
+}
+
+trim() {
+  local s=$1
+  s=${s#"${s%%[![:space:]]*}"}
+  printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
+
+managed() {
+  local k
+  for k in "${keys[@]}"; do [[ $1 == "$k" ]] && return 0; done
+  return 1
+}
+
+# Same reading of a line as openfortivpn: '#' only comments in column one, and
+# everything after the first '=' is the value. Sets $key and $val.
+split_line() {
+  key="" val=""
+  [[ $1 != "#"* && $1 == *=* ]] || return 1
+  key=$(trim "${1%%=*}")
+  val=$(trim "${1#*=}")
+}
+
+name=${1:-}
+if [[ ! $name =~ ^[A-Za-z0-9._-]+$ || $name == "." || $name == ".." ]]; then
+  fail "Invalid profile name."
+fi
+conf="$conf_dir/${name}.conf"
+[[ ! -L $conf && -f $conf ]] || fail "No such profile: $name"
+(($(stat -c %s -- "$conf") <= max_bytes)) || fail "That profile is too large to edit."
+
+before=$(sha256sum -- "$conf") || exit 1
+mapfile -t lines <"$conf" || exit 1
+
+# The last occurrence of a key wins, except trusted-cert, which accumulates.
+declare -A cur=() new=()
+for line in "${lines[@]}"; do
+  split_line "$line" && managed "$key" || continue
+  if [[ $key == trusted-cert ]]; then
+    cur[$key]="${cur[$key]:-}${cur[$key]:+ }$val"
+  else
+    cur[$key]=$val
+  fi
+done
+
+for key in "${keys[@]}"; do
+  [[ $key == password ]] || printf '%s=%s\n' "$key" "${cur[$key]:-}"
+done
+[[ -n ${cur[password]:-} ]] && echo "has-password=yes" || echo "has-password=no"
+echo ready
+
+committed=no
+while IFS= read -r -t "$idle_seconds" line; do
+  [[ $line == commit ]] && { committed=yes; break; }
+  split_line "$line" && managed "$key" || fail "Unexpected setting."
+  [[ $val != *[[:cntrl:]]* ]] || fail "Control characters are not allowed in $key."
+  new[$key]=$val
+done
+# Cancelled, or left open past the idle limit.
+[[ $committed == yes ]] || exit 0
+
+# Limits match the buffers openfortivpn copies these into, which truncate
+# silently.
+[[ ${new[host]:-} =~ ^[A-Za-z0-9.:_-]{1,253}$ ]] || fail "Invalid host."
+for key in port saml-login; do
+  val=${new[$key]:-}
+  [[ -z $val ]] && continue
+  [[ $val =~ ^[1-9][0-9]{0,4}$ ]] && ((val <= 65535)) || fail "Invalid port for $key."
+done
+[[ -z ${new[username]:-} ]] || ((${#new[username]} <= 64)) || fail "Username is too long."
+[[ -z ${new[realm]:-} ]] || ((${#new[realm]} <= 63)) || fail "Realm is too long."
+[[ -z ${new[password]:-} ]] || ((${#new[password]} <= 256)) || fail "Password is too long."
+read -r -a certs <<<"${new[trusted-cert]:-}"
+for cert in "${certs[@]}"; do
+  [[ $cert =~ ^[0-9a-fA-F]{64}$ ]] || fail "A trusted certificate must be a 64-digit SHA-256 digest."
+done
+
+# An empty password field means "keep the stored one".
+[[ -n ${new[password]:-} ]] || new[password]=${cur[password]:-}
+
+tmp=$(mktemp -- "$conf_dir/.edit.XXXXXX") || exit 1
+trap 'rm -f -- "$tmp"' EXIT
+chmod 0600 -- "$tmp" || exit 1
+
+emit() {
+  local cert
+  if [[ $1 == trusted-cert ]]; then
+    for cert in "${certs[@]}"; do printf 'trusted-cert = %s\n' "${cert,,}" || return 1; done
+  elif [[ -n ${new[$1]:-} ]]; then
+    printf '%s = %s\n' "$1" "${new[$1]}"
+  fi
+}
+
+# Each setting is rewritten where it first appeared; comments and every key not
+# managed here are copied through untouched.
+{
+  declare -A done_keys=()
+  for line in "${lines[@]}"; do
+    if split_line "$line" && managed "$key"; then
+      [[ -n ${done_keys[$key]:-} ]] && continue
+      done_keys[$key]=1
+      emit "$key" || exit 1
+    else
+      printf '%s\n' "$line" || exit 1
+    fi
+  done
+  for key in "${keys[@]}"; do
+    [[ -n ${done_keys[$key]:-} ]] || emit "$key" || exit 1
+  done
+} >"$tmp" || exit 1
+
+now=$(sha256sum -- "$conf") || exit 1
+[[ $now == "$before" ]] || fail "The profile was changed by something else while it was open. Nothing was saved." 4
+
+chown root:root -- "$tmp" || exit 1
+mv -fT -- "$tmp" "$conf" || exit 1
+trap - EXIT
+echo saved

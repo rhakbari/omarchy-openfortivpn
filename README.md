@@ -42,10 +42,10 @@ cd ~/.config/omarchy/plugins/rhakbari.openfortivpn
 sudo ./ofv-setup install
 ```
 
-That does two things: it copies the widget's four privileged helpers into
+That does two things: it copies the widget's five privileged helpers into
 `/usr/local/lib/omarchy-openfortivpn/` as `root:root`, and it installs the
 `openfortivpn` package if it is missing. Until it has been run, the panel shows
-the command and importing, renaming and deleting profiles stay unavailable —
+the command and importing, editing, renaming and deleting profiles stay unavailable —
 connecting and disconnecting work regardless, because those go through systemd
 rather than `pkexec`.
 
@@ -102,7 +102,7 @@ openfortivpn needs root to create the tunnel interface. Nothing here is setuid.
 - **Connect / disconnect / boot toggle** run plain `systemctl`, so systemd asks
   polkit. Out of the box you get a graphical password prompt from Omarchy's own
   polkit agent.
-- **Import / rename / delete / install the backend** run through `pkexec`, which
+- **Import / edit / rename / delete / install the backend** run through `pkexec`, which
   prompts the same way.
 
 ### Why setup is a command you type, not a button
@@ -114,7 +114,7 @@ exactly that — then anything else running as you has a window as long as the
 prompt in which to replace the file. You would authorize "import a VPN profile"
 and `pkexec` would execute whatever landed there instead, as root.
 
-That is why the four `*-root` helpers do not run from the checkout. `ofv-setup`
+That is why the five `*-root` helpers do not run from the checkout. `ofv-setup`
 copies them to `/usr/local/lib/omarchy-openfortivpn/`, `root:root` and mode
 `0755`, and the wrappers refuse to hand `pkexec` anything that is not a
 root-owned regular file inside a directory chain that is root-owned all the way
@@ -172,6 +172,19 @@ size, digest and `host =` against *that staged copy* — the same bytes it goes 
 to install, rather than a path it would have to open again and might find
 changed. A digest mismatch installs nothing. Both halves cap the read at 1 MiB.
 
+### How editing crosses it
+
+Configs are readable only by root, so opening the edit form asks for
+authorization. `ofv-edit-root` then stays running until the form is saved,
+cancelled, or left idle for ten minutes, which is why saving does not prompt
+again.
+
+It reads and writes a fixed list of settings: host, port, username, password,
+realm, trusted certificates and the SAML port. Everything else in the file is
+kept as it was and cannot be set from the form, because openfortivpn has keys
+(`pppd-plugin`, `pinentry`) that would load or run a file as root. The stored
+password is never sent to the panel, only whether one exists.
+
 ### Optional: passwordless connect
 
 If you would rather not type a password every time you connect, install a
@@ -207,8 +220,8 @@ Requiring `subject.local && subject.active` means an SSH session is still
 prompted. Delete the file to go back to prompting for everything.
 
 Profile configs hold your VPN password, which is why they are written `0600
-root:root`. Your own user cannot read them back; the widget never reads config
-contents, only filenames and unit state.
+root:root`. Your own user cannot read them back. The widget works from filenames
+and unit state, and reads settings only when you open the edit form.
 
 ## Usage
 
@@ -217,7 +230,12 @@ Left-click the shield icon in the bar to open the panel.
 - **Connect / Disconnect** — starts or stops the profile's unit.
 - **Plug icon** — toggles "start at boot" (`systemctl enable`/`disable`).
   The row's subtitle tells you the current setting.
-- **Pencil icon** — renames the profile. The config file is moved, a
+- **Sign in** — shown while a SAML profile waits for its browser login; opens
+  the sign-in page again.
+- **Cancel** — stops a connection attempt.
+- **Pencil icon** — edits the connection: gateway, credentials, realm, trusted
+  certificate, and SAML sign-in. Changes apply at the next connect.
+- **Rename icon** — renames the profile. The config file is moved, a
   start-at-boot setting is carried across, and a live tunnel is reconnected
   under the new name rather than silently dropped.
 - **Trash icon** — disconnects, clears the boot setting, and deletes the config.
@@ -253,10 +271,34 @@ trusted-cert = 1234abcd...
 Get `trusted-cert` by running `sudo openfortivpn -c yourfile.conf` once in a
 terminal and copying the certificate digest it prints.
 
-This plugin is built for profiles whose credentials live in the config. It does
-**not** prompt for a password or an OTP at connect time — with `Type=notify`
-under systemd there is no interactive stdin to read them from. A profile that
-needs a rotating 2FA token will not connect this way.
+The widget does **not** prompt for a password or an OTP at connect time — with
+`Type=notify` under systemd there is no interactive stdin to read them from. If
+the gateway needs a second factor, use SAML sign-in.
+
+### SAML sign-in
+
+Turn on **SAML sign-in** in the edit form, or put this in the config instead of
+a username and password:
+
+```ini
+host = vpn.example.com
+port = 443
+saml-login = 8020
+```
+
+**Connect** then opens the gateway's login page in your browser. When the login
+finishes, the browser is redirected to `http://127.0.0.1:8020`, where
+openfortivpn is listening, and the tunnel comes up. FortiGate redirects to port
+8020 unless its administrator changed that.
+
+- openfortivpn waits 50 seconds, then systemd restarts it and it waits again, so
+  a slow login still works. The profile shows "Waiting for sign-in" until you
+  finish or press **Cancel**.
+- The same happens after a dropped session, or at boot with the plug icon on:
+  the profile waits for you to press **Sign in**. No browser opens by itself.
+- The sign-in address is read from the system journal, so your user has to be
+  able to read it (a member of `wheel`, `adm` or `systemd-journal`).
+- The FortiClient GUI uses port 8020 too. Quit it before connecting.
 
 ## Settings
 
@@ -347,6 +389,7 @@ sudo rm -rf /etc/openfortivpn
 | `BarWidget.qml` | Panel and bar icon |
 | `OfvService.qml` | State, polling, and process plumbing |
 | `OfvPill.qml`, `OfvInfoRow.qml`, `OfvActionButton.qml` | Themed controls |
+| `OfvField.qml` | Labelled text input for the edit form |
 | `OfvTrafficGraph.qml` | Speed label and sparkline for one traffic direction |
 | `ofv-query` | Unprivileged status reads (profile list, tunnel details) |
 | `ofv-unit` | `systemctl start/stop/enable/disable` |
@@ -354,11 +397,12 @@ sudo rm -rf /etc/openfortivpn
 | `ofv-lib` | Shared unprivileged code: helper resolution, trust checks |
 | `ofv-setup` | One-time `sudo` step that stages and installs the `*-root` helpers |
 | `ofv-install` → `ofv-install-root` | Import, via `pkexec` |
+| `ofv-edit` → `ofv-edit-root` | Edit, via `pkexec` |
 | `ofv-rename` → `ofv-rename-root` | Rename, via `pkexec` |
 | `ofv-remove` → `ofv-remove-root` | Delete, via `pkexec` |
 | `ofv-deps` → `ofv-deps-root` | Dependency check and install, via `pkexec` |
 
-The four `*-root` scripts run from `/usr/local/lib/omarchy-openfortivpn/`, not
+The five `*-root` scripts run from `/usr/local/lib/omarchy-openfortivpn/`, not
 from the plugin folder; `ofv-setup` is what puts them there. They are the
 security boundary, so they are also self-contained — none of them sources
 `ofv-lib`, because a privileged script that read a library out of a
@@ -401,6 +445,9 @@ the point of the table, so the refresh belongs in the same commit as the edit. *
 compiled QML, and a hot reload can keep serving the old component — a newly
 added control simply will not appear. Run `omarchy restart shell` after QML
 changes.
+
+`tests/edit-root.sh` checks `ofv-edit-root` against a scratch directory, without
+root.
 
 Validate the manifest before publishing:
 

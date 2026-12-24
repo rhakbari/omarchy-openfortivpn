@@ -28,6 +28,7 @@ readonly OFV_HELPER_DIR=/usr/local/lib/omarchy-openfortivpn
 # step: anything else found there is stale and gets removed on install.
 readonly OFV_ROOT_HELPERS=(
   ofv-install-root
+  ofv-edit-root
   ofv-rename-root
   ofv-remove-root
   ofv-deps-root

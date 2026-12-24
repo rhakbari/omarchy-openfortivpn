@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 
 // State and process plumbing for the FortiVPN widget. Everything the panel
@@ -50,6 +51,23 @@ Item {
   property string pendingImportPath: ""
   property string pendingImportName: ""
 
+  // SAML: the profile whose sign-in page should be opened as soon as the
+  // tunnel announces it. Set by an explicit Connect only, so an automatic
+  // restart or a start-at-boot profile never opens a browser by itself.
+  property string loginRequested: ""
+
+  // Edit form. ofv-edit stays running from the authorization prompt until the
+  // form is saved or cancelled; editingName is set once it has sent the values.
+  property string editingName: ""
+  property var editValues: ({})
+  property bool editSaving: false
+
+  // Whether late stderr from the current write should be ignored, because it
+  // succeeded or was cancelled. Exit and end-of-stream arrive in either order.
+  property bool muteErrors: false
+  // Only an error raised by the status poll is cleared by the next good poll.
+  property bool errorFromPoll: false
+
   property string listOutput: ""
   property string pickOutput: ""
   property bool listTimedOut: false
@@ -61,8 +79,10 @@ Item {
   readonly property bool installRunning: installProcess.running
   readonly property bool removeRunning: removeProcess.running
   readonly property bool renameRunning: renameProcess.running
+  readonly property bool cancelRunning: cancelProcess.running
+  readonly property bool editRunning: editProcess.running
   readonly property bool anyWriteRunning: actionRunning || installRunning
-    || removeRunning || renameRunning
+    || removeRunning || renameRunning || cancelRunning || editRunning
 
   readonly property int connectedCount: {
     var n = 0
@@ -99,6 +119,12 @@ Item {
   }
   onTrafficIfaceChanged: resetTraffic()
 
+  readonly property string loginName: {
+    for (var i = 0; i < profiles.length; i++) if (profiles[i].loginUrl !== "") return profiles[i].name
+    return ""
+  }
+
+  signal editReady()
   signal importReady(string path, string suggestedName)
   signal dependenciesInstalled()
 
@@ -113,8 +139,13 @@ Item {
   }
 
   function setError(value) {
+    errorFromPoll = false
     lastError = boundedText(value, 4096).trim()
   }
+
+  function beginWrite() { muteErrors = false; setError("") }
+  function endWrite(code) { if (code === 0) { muteErrors = true; setError("") } }
+  function writeError(text) { if (!muteErrors && String(text).trim() !== "") setError(text) }
 
   function parseProfiles(text) {
     var out = []
@@ -133,7 +164,8 @@ Item {
         active: state === "active",
         connecting: state === "activating" || state === "deactivating",
         failed: state === "failed",
-        enabled: boundedField(f[2], 64) === "enabled"
+        enabled: boundedField(f[2], 64) === "enabled",
+        loginUrl: state === "activating" ? boundedField(f[3], 1024) : ""
       })
     }
     out.sort(function(a, b) {
@@ -161,14 +193,14 @@ Item {
     queryAvailable = listExitCode === 0
     if (listExitCode === 0) {
       profiles = parseProfiles(listOutput)
-      // Only clear a stale error when nothing is mid-flight, so a real failure
-      // message survives long enough to be read.
-      if (!anyWriteRunning && !pickProcess.running) setError("")
+      // Failures of an action stay until the next action or a manual refresh.
+      if (errorFromPoll) setError("")
+      openRequestedLogin()
       refreshDetails()
-    } else if (listTimedOut) {
-      setError("Reading /etc/openfortivpn timed out.")
     } else {
-      setError(listOutput === "" ? "Could not read openfortivpn profiles." : listOutput)
+      setError(listTimedOut ? "Reading /etc/openfortivpn timed out."
+        : listOutput === "" ? "Could not read openfortivpn profiles." : listOutput)
+      errorFromPoll = true
     }
   }
 
@@ -181,7 +213,7 @@ Item {
 
   function installDeps() {
     if (depsHelper === "" || depsInstallProcess.running) return
-    setError("")
+    beginWrite()
     depsInstallProcess.command = [depsHelper, "install"]
     depsInstallProcess.running = true
   }
@@ -263,13 +295,43 @@ Item {
   function runUnit(helperPath, action, name) {
     if (name === "" || anyWriteRunning) return
     busyName = name
-    setError("")
+    beginWrite()
     actionProcess.command = [helperPath, action, name]
     actionProcess.running = true
   }
 
+  function openLogin(url) {
+    if (/^https:\/\//.test(url)) Quickshell.execDetached(["omarchy-launch-browser", url])
+  }
+
+  function openRequestedLogin() {
+    for (var i = 0; i < profiles.length; i++) {
+      if (profiles[i].name !== loginRequested || profiles[i].loginUrl === "") continue
+      loginRequested = ""
+      openLogin(profiles[i].loginUrl)
+      return
+    }
+  }
+
+  function canCancel(profile) {
+    if (!profile.connecting || cancelRunning) return false
+    return !anyWriteRunning || (actionRunning && busyName === profile.name)
+  }
+
+  // Runs alongside a pending start: stopping the unit is what makes the
+  // blocked `systemctl start` return.
+  function cancelConnection(helperPath, profile) {
+    if (!profile || !canCancel(profile)) return
+    loginRequested = ""
+    setError("")
+    muteErrors = true
+    cancelProcess.command = [helperPath, "stop", profile.name]
+    cancelProcess.running = true
+  }
+
   function toggleConnection(helperPath, profile) {
     if (!profile || profile.connecting || anyWriteRunning) return
+    loginRequested = profile.active ? "" : profile.name
     runUnit(helperPath, profile.active ? "stop" : "start", profile.name)
   }
 
@@ -295,7 +357,7 @@ Item {
   function confirmImport(installHelper, name) {
     var clean = String(name || "").trim()
     if (pendingImportPath === "" || clean === "" || installRunning) return
-    setError("")
+    beginWrite()
     installProcess.command = [installHelper, pendingImportPath, clean]
     installProcess.running = true
   }
@@ -304,15 +366,45 @@ Item {
     var clean = String(newName || "").trim()
     if (oldName === "" || clean === "" || clean === oldName || anyWriteRunning) return
     busyName = oldName
-    setError("")
+    beginWrite()
     renameProcess.command = [renameHelper, oldName, clean]
     renameProcess.running = true
+  }
+
+  function beginEdit(editHelper, name) {
+    if (name === "" || anyWriteRunning) return
+    busyName = name
+    beginWrite()
+    editValues = ({})
+    editSaving = false
+    editProcess.received = ({})
+    editProcess.cancelled = false
+    editProcess.saved = false
+    editProcess.stdinEnabled = true
+    editProcess.command = [editHelper, name]
+    editProcess.running = true
+  }
+
+  // Closing stdin without "commit" is how the root helper is told to quit; it
+  // runs as root, so it cannot be signalled from here.
+  function cancelEdit() {
+    editProcess.cancelled = true
+    editingName = ""
+    editProcess.stdinEnabled = false
+  }
+
+  function saveEdit(values) {
+    if (!editRunning || editSaving) return
+    editSaving = true
+    var out = ""
+    for (var key in values) out += key + "=" + String(values[key]).replace(/[\r\n]/g, "") + "\n"
+    editProcess.write(out + "commit\n")
   }
 
   function removeProfile(removeHelper, name) {
     if (name === "" || anyWriteRunning) return
     busyName = name
-    setError("")
+    beginWrite()
     removeProcess.command = [removeHelper, name]
     removeProcess.running = true
   }
@@ -353,12 +445,10 @@ Item {
   Process {
     id: depsInstallProcess
     stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.setError(text) }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.writeError(text) }
     onExited: function(code) {
-      if (code === 0) {
-        service.setError("")
-        service.dependenciesInstalled()
-      }
+      service.endWrite(code)
+      if (code === 0) service.dependenciesInstalled()
       // Re-check either way: a partial success still changes what is present.
       service.checkDeps()
       refreshDelay.restart()
@@ -387,10 +477,55 @@ Item {
   Process {
     id: actionProcess
     stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.setError(text) }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.writeError(text) }
     onExited: function(code) {
       service.busyName = ""
-      if (code === 0) service.setError("")
+      service.loginRequested = ""
+      service.endWrite(code)
+      refreshDelay.restart()
+    }
+  }
+
+  Process {
+    id: cancelProcess
+    stdout: StdioCollector { waitForEnd: true }
+    stderr: StdioCollector { id: cancelErrors; waitForEnd: true }
+    onExited: function(code) {
+      if (code !== 0) service.setError(cancelErrors.text || "Could not cancel the connection.")
+      refreshDelay.restart()
+    }
+  }
+
+  Process {
+    id: editProcess
+    property var received: ({})
+    property bool cancelled: false
+    property bool saved: false
+    stdinEnabled: true
+    stdout: SplitParser {
+      onRead: function(line) {
+        if (line === "ready") {
+          if (editProcess.cancelled) return
+          service.editValues = editProcess.received
+          service.editingName = service.busyName
+          service.editReady()
+        } else if (line === "saved") {
+          editProcess.saved = true
+        } else {
+          var at = line.indexOf("=")
+          if (at > 0) editProcess.received[line.substring(0, at)] = service.boundedField(line.substring(at + 1), 4096)
+        }
+      }
+    }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.writeError(text) }
+    onExited: function(code) {
+      var expired = code === 0 && !editProcess.saved && !editProcess.cancelled
+      service.busyName = ""
+      service.editingName = ""
+      service.editSaving = false
+      service.editValues = ({})
+      service.endWrite(code)
+      if (expired) service.setError("The edit form was open too long and was closed. Nothing was saved.")
       refreshDelay.restart()
     }
   }
@@ -417,9 +552,10 @@ Item {
   Process {
     id: installProcess
     stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.setError(text) }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.writeError(text) }
     onExited: function(code) {
-      if (code === 0) { service.cancelImport(); service.setError("") }
+      if (code === 0) service.cancelImport()
+      service.endWrite(code)
       refreshDelay.restart()
     }
   }
@@ -427,10 +563,10 @@ Item {
   Process {
     id: renameProcess
     stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.setError(text) }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.writeError(text) }
     onExited: function(code) {
       service.busyName = ""
-      if (code === 0) service.setError("")
+      service.endWrite(code)
       refreshDelay.restart()
     }
   }
@@ -438,10 +574,10 @@ Item {
   Process {
     id: removeProcess
     stdout: StdioCollector { waitForEnd: true }
-    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.setError(text) }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: service.writeError(text) }
     onExited: function(code) {
       service.busyName = ""
-      if (code === 0) service.setError("")
+      service.endWrite(code)
       refreshDelay.restart()
     }
   }
@@ -455,6 +591,13 @@ Item {
     running: true
     repeat: true
     triggeredOnStart: true
+    onTriggered: service.refresh()
+  }
+  // A SAML login has a 50 second window, so look for its URL promptly.
+  Timer {
+    interval: 1000
+    running: service.loginRequested !== "" && service.actionRunning
+    repeat: true
     onTriggered: service.refresh()
   }
   Timer {

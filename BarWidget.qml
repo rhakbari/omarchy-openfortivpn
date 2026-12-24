@@ -63,6 +63,7 @@ Panel {
   readonly property string iconDelete: "󰆴"         // U+F01B4 delete
   readonly property string iconBoot: "󰚥"           // U+F06A5 power-plug
   readonly property string iconEdit: "󰏫"           // U+F03EB pencil
+  readonly property string iconRename: "󰑕"         // U+F0455 rename-box
   readonly property string iconInstall: "󰉆"        // U+F0246 tray-arrow-down
 
   readonly property bool setupRequired: service.depsChecked && !service.depsOk
@@ -83,6 +84,7 @@ Panel {
 
   readonly property string statusLine: setupRequired ? "Setup required"
     : !service.queryAvailable ? "openfortivpn unavailable"
+    : service.loginName !== "" ? "Waiting for sign-in · " + service.loginName
     : connectingName !== "" ? "Connecting · " + connectingName
     : connectedCount > 0 ? "Connected · " + activeName
     : anyFailed ? "Last connection failed"
@@ -124,6 +126,41 @@ Panel {
     service.cancelImport()
     importName = ""
   }
+  function cancelConnection(profile) {
+    service.cancelConnection(bundledPath("ofv-unit"), profile)
+  }
+
+  function requestEdit(profile) {
+    cancelImport()
+    cancelDelete()
+    cancelRename()
+    service.beginEdit(bundledPath("ofv-edit"), profile.name)
+  }
+  function saveEdit() {
+    if (editProblem !== "" || service.editSaving) return
+    service.saveEdit({
+      "host": editHost.text.trim(),
+      "port": editPort.text.trim(),
+      "username": editUser.text.trim(),
+      "password": editPassword.text,
+      "realm": editRealm.text.trim(),
+      "trusted-cert": editCert.text.trim(),
+      "saml-login": editSaml ? (service.editValues["saml-login"] || "8020") : ""
+    })
+  }
+
+  property bool editSaml: false
+
+  // Mirrors the checks in ofv-edit-root, which are the ones that count.
+  readonly property string editProblem: {
+    if (!/^[A-Za-z0-9.:_-]{1,253}$/.test(editHost.text.trim())) return "Enter the gateway's host name or IP address."
+    var port = editPort.text.trim()
+    if (port !== "" && (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535)) return "The port must be between 1 and 65535."
+    if (editCert.text.trim() !== "" && !/^[0-9a-fA-F]{64}(\s+[0-9a-fA-F]{64})*$/.test(editCert.text.trim()))
+      return "A trusted certificate is a 64-digit SHA-256 digest."
+    return ""
+  }
+
   function installDeps() { service.installDeps() }
 
   function requestRename(profile) {
@@ -190,6 +227,23 @@ Panel {
     queryHelper: root.bundledPath("ofv-query")
     depsHelper: root.bundledPath("ofv-deps")
     onDependenciesInstalled: root.refresh()
+    onEditReady: {
+      var v = service.editValues
+      editHost.text = v["host"] || ""
+      editPort.text = v["port"] || ""
+      editUser.text = v["username"] || ""
+      editPassword.text = ""
+      editRealm.text = v["realm"] || ""
+      editCert.text = v["trusted-cert"] || ""
+      root.editSaml = (v["saml-login"] || "") !== ""
+      // The authorization prompt may have taken focus and closed the panel.
+      if (!root.opened) root.open()
+      Qt.callLater(function() { editHost.forceActiveFocus() })
+    }
+    onEditingNameChanged: if (editingName === "") {
+      editPassword.text = ""
+      if (root.opened) Qt.callLater(function() { keys.forceActiveFocus() })
+    }
     onImportReady: function(path, suggestedName) {
       root.importName = suggestedName
       Qt.callLater(function() { importField.forceActiveFocus(); importField.selectAll() })
@@ -240,18 +294,19 @@ Panel {
     open: root.opened
     focusTarget: keys
     contentWidth: panel.fittedContentWidth(Style.space(440))
-    contentHeight: panel.fittedContentHeight(content.implicitHeight, Style.space(820))
+    contentHeight: panel.fittedContentHeight(service.editingName === "" ? content.implicitHeight
+      : Math.max(content.implicitHeight, editColumn.implicitHeight + Style.space(54)), Style.space(820))
 
     PanelKeyCatcher {
       id: keys
       anchors.fill: parent
       // Modal overlays own the keyboard while they are up.
       blocked: service.pendingImportPath !== "" || root.pendingDeleteName !== ""
-        || root.renameOldName !== ""
+        || root.renameOldName !== "" || service.editingName !== ""
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
-        if (t === "r" || t === "R") root.refresh()
+        if (t === "r" || t === "R") { service.setError(""); root.refresh() }
         else if (t === "i" || t === "I") { if (!root.helperSetupRequired) root.beginImport() }
       }
 
@@ -338,7 +393,7 @@ Panel {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.refresh()
+                onClicked: { service.setError(""); root.refresh() }
               }
             }
           }
@@ -455,7 +510,7 @@ Panel {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                text: "Connecting and disconnecting still work. Importing, renaming and deleting profiles do not."
+                text: "Connecting and disconnecting still work. Importing, editing, renaming and deleting profiles do not."
                 textFormat: Text.PlainText
                 color: root.dim
                 font.family: root.fontFamily
@@ -606,6 +661,7 @@ Panel {
                     Layout.fillWidth: true
                     text: {
                       if (profile.active) return "Connected" + (profile.enabled ? " · starts at boot" : "")
+                      if (profile.loginUrl !== "") return "Waiting for sign-in"
                       if (profile.connecting) return "Working…"
                       if (profile.failed) return "Failed"
                       return profile.enabled ? "Disconnected · starts at boot" : "Disconnected"
@@ -619,17 +675,29 @@ Panel {
                 }
 
                 OfvPill {
+                  visible: profile.loginUrl !== ""
                   Layout.alignment: Qt.AlignVCenter
                   foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
                   accentColor: root.accent; urgentColor: root.urgent
-                  label: profile.active ? "Disconnect" : (profile.connecting ? "…" : "Connect")
-                  tone: profile.active ? "normal" : "accent"
-                  filled: !profile.active && !profile.connecting
-                  enabled: !service.anyWriteRunning && !profile.connecting
-                  onActivated: root.toggleConnection(profile)
+                  label: "Sign in"
+                  tone: "accent"
+                  filled: true
+                  onActivated: service.openLogin(profile.loginUrl)
                 }
 
                 OfvPill {
+                  Layout.alignment: Qt.AlignVCenter
+                  foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
+                  accentColor: root.accent; urgentColor: root.urgent
+                  label: profile.active ? "Disconnect" : (profile.connecting ? "Cancel" : "Connect")
+                  tone: profile.active || profile.connecting ? "normal" : "accent"
+                  filled: !profile.active && !profile.connecting
+                  enabled: profile.connecting ? service.canCancel(profile) : !service.anyWriteRunning
+                  onActivated: profile.connecting ? root.cancelConnection(profile) : root.toggleConnection(profile)
+                }
+
+                OfvPill {
+                  visible: !profile.connecting
                   Layout.alignment: Qt.AlignVCenter
                   foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
                   accentColor: root.accent; urgentColor: root.urgent
@@ -640,15 +708,27 @@ Panel {
                 }
 
                 OfvPill {
+                  visible: !profile.connecting
                   Layout.alignment: Qt.AlignVCenter
                   foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
                   accentColor: root.accent; urgentColor: root.urgent
                   label: root.iconEdit
                   enabled: !service.anyWriteRunning && !root.helperSetupRequired
+                  onActivated: root.requestEdit(profile)
+                }
+
+                OfvPill {
+                  visible: !profile.connecting
+                  Layout.alignment: Qt.AlignVCenter
+                  foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
+                  accentColor: root.accent; urgentColor: root.urgent
+                  label: root.iconRename
+                  enabled: !service.anyWriteRunning && !root.helperSetupRequired
                   onActivated: root.requestRename(profile)
                 }
 
                 OfvPill {
+                  visible: !profile.connecting
                   Layout.alignment: Qt.AlignVCenter
                   foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
                   accentColor: root.accent; urgentColor: root.urgent
@@ -932,6 +1012,153 @@ Panel {
                 onActivated: root.confirmRename()
               }
             }
+          }
+        }
+      }
+
+      // -------------------------------------------------------- edit overlay
+      Rectangle {
+        visible: service.editingName !== ""
+        anchors.fill: parent
+        z: 10
+        color: Qt.rgba(0, 0, 0, 0.62)
+
+        MouseArea { anchors.fill: parent }
+
+        Rectangle {
+          anchors.centerIn: parent
+          width: parent.width - Style.space(24)
+          height: Math.min(parent.height, editColumn.implicitHeight + Style.space(30))
+          radius: Style.cornerRadius > 0 ? Style.space(8) : Style.space(3)
+          color: Commons.Color.popups.background
+          border.width: 1
+          border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
+
+          Flickable {
+            anchors.fill: parent
+            anchors.margins: Style.space(15)
+            contentWidth: width
+            contentHeight: editColumn.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+          Column {
+            id: editColumn
+            width: parent.width
+            spacing: Style.space(9)
+
+            Text {
+              width: parent.width
+              text: "Edit " + service.editingName
+              textFormat: Text.PlainText
+              color: root.foreground
+              elide: Text.ElideRight
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+            }
+
+            OfvField {
+              id: editHost
+              label: "Host"
+              width: parent.width
+              foreground: root.foreground; dim: root.dim; accent: root.accent; fontFamily: root.fontFamily
+              onSubmitted: root.saveEdit()
+              onCancelled: service.cancelEdit()
+            }
+
+            OfvField {
+              id: editPort
+              label: "Port"
+              placeholder: "443"
+              width: parent.width
+              foreground: root.foreground; dim: root.dim; accent: root.accent; fontFamily: root.fontFamily
+              onSubmitted: root.saveEdit()
+              onCancelled: service.cancelEdit()
+            }
+
+            Toggle {
+              width: parent.width
+              label: "SAML sign-in"
+              description: "Log in through the browser instead of a stored password"
+              checked: root.editSaml
+              foreground: root.foreground
+              accent: root.accent
+              fontFamily: root.fontFamily
+              onClicked: root.editSaml = !root.editSaml
+            }
+
+            OfvField {
+              id: editUser
+              label: "Username"
+              visible: !root.editSaml
+              width: parent.width
+              foreground: root.foreground; dim: root.dim; accent: root.accent; fontFamily: root.fontFamily
+              onSubmitted: root.saveEdit()
+              onCancelled: service.cancelEdit()
+            }
+
+            OfvField {
+              id: editPassword
+              label: "Password"
+              visible: !root.editSaml
+              password: true
+              placeholder: service.editValues["has-password"] === "yes" ? "Leave empty to keep the stored one" : ""
+              width: parent.width
+              foreground: root.foreground; dim: root.dim; accent: root.accent; fontFamily: root.fontFamily
+              onSubmitted: root.saveEdit()
+              onCancelled: service.cancelEdit()
+            }
+
+            OfvField {
+              id: editRealm
+              label: "Realm (optional)"
+              width: parent.width
+              foreground: root.foreground; dim: root.dim; accent: root.accent; fontFamily: root.fontFamily
+              onSubmitted: root.saveEdit()
+              onCancelled: service.cancelEdit()
+            }
+
+            OfvField {
+              id: editCert
+              label: "Trusted certificate (SHA-256, optional)"
+              width: parent.width
+              foreground: root.foreground; dim: root.dim; accent: root.accent; fontFamily: root.fontFamily
+              onSubmitted: root.saveEdit()
+              onCancelled: service.cancelEdit()
+            }
+
+            Text {
+              width: parent.width
+              text: root.editProblem !== "" ? root.editProblem : "Changes apply the next time this profile connects."
+              color: root.editProblem !== "" ? root.urgent : root.dim
+              wrapMode: Text.WordWrap
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+
+            Row {
+              anchors.right: parent.right
+              spacing: Style.space(8)
+              OfvPill {
+                foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
+                accentColor: root.accent; urgentColor: root.urgent
+                label: "Cancel"
+                enabled: !service.editSaving
+                onActivated: service.cancelEdit()
+              }
+              OfvPill {
+                foreground: root.foreground; dim: root.dim; fontFamily: root.fontFamily
+                accentColor: root.accent; urgentColor: root.urgent
+                label: service.editSaving ? "Saving…" : "Save"
+                tone: "accent"
+                filled: true
+                enabled: root.editProblem === "" && !service.editSaving
+                onActivated: root.saveEdit()
+              }
+            }
+          }
           }
         }
       }
