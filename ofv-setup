@@ -79,7 +79,7 @@ readonly OFV_ROOT_HELPERS=(
 # anything that does not match, which is the point: a forgotten update is a
 # failed install, never a silent one.
 readonly -A OFV_ROOT_HELPER_DIGESTS=(
-  [ofv-install-root]=d293fe8d2e10bc331876e25f6609ae2e118a31cef5e35fe71542571af28ce0bb
+  [ofv-install-root]=4480fb987254f7a6ca34fd5c76f1cd794369b331b240e78e99904be8b8f4b704
   [ofv-edit-root]=a9fef13236f82db2d258c5da3bc9967157166a5ce30b5293c24800b846646363
   [ofv-rename-root]=7243947307714ad058b5c39be8e96db66562055c0673ba89f170439c609c4175
   [ofv-remove-root]=28476ecb79dacba367c8fd0105b5525a309cbf29abb8ea8eb19c75c47ab0f48c
