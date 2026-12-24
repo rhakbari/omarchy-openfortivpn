@@ -21,7 +21,7 @@ along with the widget's privileged helpers.
 ## Installation
 
 ```bash
-omarchy plugin add https://github.com/YOUR-GITHUB-USER/omarchy-openfortivpn.git --enable
+omarchy plugin add https://github.com/rhakbari/omarchy-openfortivpn.git --enable
 ```
 
 The manifest places the widget on the right side of the bar. To put it
@@ -63,6 +63,7 @@ installs nothing. See [Privileges](#privileges).
 
 ## Requirements
 
+- Omarchy 4.5 or newer
 - systemd and a running polkit agent (Omarchy's shell provides one)
 - `openfortivpn` — installed for you by `sudo ./ofv-setup install`, or by hand
   with `sudo pacman -S openfortivpn`
@@ -308,7 +309,7 @@ Stored in this widget's entry in `~/.config/omarchy/shell.json`.
 | --- | ---: | --- |
 | `profile` | empty | Show only this one profile. Empty lists all of them. |
 | `refreshIntervalSec` | `5` | Status poll interval, clamped to 2–300. |
-| `showLabel` | `false` | Show the connected profile's name next to the bar icon. |
+| `showLabel` | `false` | Show the connected profile's name next to the bar icon. Horizontal bars only. |
 
 ```bash
 omarchy bar set rhakbari.openfortivpn showLabel true

@@ -68,6 +68,46 @@ if ! grep -qiE '^[[:space:]]*host[[:space:]]*=' -- "$tmp"; then
   exit 3
 fi
 
+# openfortivpn runs as root and honours keys that make it load or run a file of
+# the profile's choosing (pppd-plugin, pppd-call, pinentry), or write one
+# (pppd-log). So only settings that describe the connection are let through, and
+# anything else, including keys added in later versions, is refused.
+readonly allowed_keys=" host port username password otp otp-prompt otp-delay \
+no-ftm-push realm sni saml-login trusted-cert ca-file user-cert user-key \
+pem-passphrase insecure-ssl cipher-list min-tls seclevel-1 set-routes set-dns \
+half-internet-routes use-resolvconf use-syslog persistent user-agent hostcheck \
+check-virtual-desktop pppd-use-peerdns pppd-ifname pppd-accept-remote "
+
+export LC_ALL=C
+trim() {
+  local s=$1
+  s=${s#"${s%%[![:space:]]*}"}
+  printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
+
+# Text only: a NUL would let this check and openfortivpn read different lines.
+if [[ $(tr -d '\000' <"$tmp" | wc -c) != "$size" ]]; then
+  echo "Source file is not a text file." >&2
+  exit 3
+fi
+
+# Lines are read the way openfortivpn reads them: '#' only comments in column
+# one, and the key is everything before the first '='.
+while IFS= read -r line || [[ -n $line ]]; do
+  [[ $line != "#"* && $line == *=* ]] || continue
+  key=$(trim "${line%%=*}")
+  val=$(trim "${line#*=}")
+  if [[ ! $key =~ ^[a-z0-9-]+$ || $allowed_keys != *" $key "* ]]; then
+    echo "This profile uses a setting that is not allowed: $(printf '%s' "$key" | tr -cd 'A-Za-z0-9._-' | head -c 40). Remove that line and import it again." >&2
+    exit 3
+  fi
+  # A PKCS#11 URI can name a module for openfortivpn to load.
+  if [[ $key == user-cert || $key == user-key ]] && [[ $val != /* ]]; then
+    echo "This profile's $key must be an absolute file path. Smartcard (pkcs11:) certificates are not supported." >&2
+    exit 3
+  fi
+done <"$tmp"
+
 dest="$conf_dir/${name}.conf"
 
 # Credentials live in this file, so it stays root-only. Set owner and mode on

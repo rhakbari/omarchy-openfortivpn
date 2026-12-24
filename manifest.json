@@ -44,7 +44,7 @@
         "key": "showLabel",
         "type": "boolean",
         "label": "Show profile name in the bar",
-        "description": "Append the connected profile name next to the bar icon.",
+        "description": "Append the connected profile name next to the bar icon. Horizontal bars only.",
         "defaultValue": false
       }
     ]

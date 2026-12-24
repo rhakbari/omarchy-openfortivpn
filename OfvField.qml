@@ -23,6 +23,7 @@ Column {
   spacing: Style.space(3)
 
   Text {
+    textFormat: Text.PlainText
     text: field.label
     color: field.dim
     font.family: field.fontFamily
