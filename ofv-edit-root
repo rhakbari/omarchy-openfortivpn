@@ -101,8 +101,16 @@ for cert in "${certs[@]}"; do
   [[ $cert =~ ^[0-9a-fA-F]{64}$ ]] || fail "A trusted certificate must be a 64-digit SHA-256 digest."
 done
 
-# An empty password field means "keep the stored one".
-[[ -n ${new[password]:-} ]] || new[password]=${cur[password]:-}
+# An empty password field means "keep the stored one", but only for the gateway
+# it was saved for. SAML hides the field and needs no password, so drop it there.
+if [[ -z ${new[password]:-} && -n ${cur[password]:-} ]]; then
+  old_port=${cur[port]:-443} new_port=${new[port]:-443}
+  if [[ ${new[host]} == "${cur[host]:-}" && $new_port == "$old_port" ]]; then
+    new[password]=${cur[password]}
+  elif [[ -z ${new[saml-login]:-} ]]; then
+    fail "The host or port changed. Enter the password again."
+  fi
+fi
 
 tmp=$(mktemp -- "$conf_dir/.edit.XXXXXX") || exit 1
 trap 'rm -f -- "$tmp"' EXIT

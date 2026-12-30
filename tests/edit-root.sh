@@ -19,12 +19,24 @@ check "cancel writes nothing" "$(<"$dir/t.conf")" "$orig"
 edit t <<<"host=new.example" >/dev/null
 check "no commit writes nothing" "$(<"$dir/t.conf")" "$orig"
 
-printf 'host=new.example\nport=10443\nusername=u2\npassword=\nrealm=r\ntrusted-cert=%s\nsaml-login=8020\ncommit\n' "$a" | edit t >/dev/null
-check "saves, keeps password, comments and other keys" "$(<"$dir/t.conf")" "$(printf '# mine\nhost = new.example\nport = 10443\nusername = u2\npassword = p=w #1\nset-dns = 0\ntrusted-cert = %s\nrealm = r\nsaml-login = 8020' "$a")"
+printf 'host=last.example\nport=443\nusername=u2\npassword=\nrealm=r\ntrusted-cert=%s\nsaml-login=8020\ncommit\n' "$a" | edit t >/dev/null
+check "saves, keeps password, comments and other keys" "$(<"$dir/t.conf")" "$(printf '# mine\nhost = last.example\nport = 443\nusername = u2\npassword = p=w #1\nset-dns = 0\ntrusted-cert = %s\nrealm = r\nsaml-login = 8020' "$a")"
 check "mode is 0600" "$(stat -c %a "$dir/t.conf")" 600
 
 printf 'host=h\npassword=n3w \\t$(id)\ncommit\n' | edit t >/dev/null
 check "new password stored literally" "$(grep ^password "$dir/t.conf")" 'password = n3w \t$(id)'
+
+for moved in 'host=new.example\nport=443' 'host=last.example\nport=10443'; do
+  reset
+  printf "$moved\ncommit\n" | edit t >/dev/null 2>&1; status=$?
+  check "needs the password again: $moved" "$status $(<"$dir/t.conf")" "2 $orig"
+  reset
+  printf "$moved\npassword=again\ncommit\n" | edit t >/dev/null
+  check "accepts a retyped password: $moved" "$(grep ^password "$dir/t.conf")" 'password = again'
+  reset
+  printf "$moved\nsaml-login=8020\ncommit\n" | edit t >/dev/null
+  check "SAML move drops the password: $moved" "$(grep -c ^password "$dir/t.conf")" 0
+done
 
 for bad in 'pppd-plugin=/tmp/x.so' 'pinentry=/tmp/x' 'host=a b' 'host=' 'port=70000' 'port=0' 'saml-login=x' 'trusted-cert=abc' $'realm=a\tb' "username=$a$a"; do
   reset
@@ -42,7 +54,7 @@ check "start check passes a clean one" $? 0
 ln -s t.conf "$dir/l.conf"
 for n in ../t l missing ''; do edit "$n" </dev/null >/dev/null 2>&1; check "rejects name '$n'" $? 2; done
 
-{ sleep 1; echo "# touched" >>"$dir/t.conf"; printf 'host=h\ncommit\n'; } | edit t >/dev/null 2>&1
+{ sleep 1; echo "# touched" >>"$dir/t.conf"; printf 'host=last.example\ncommit\n'; } | edit t >/dev/null 2>&1
 check "refuses a profile changed meanwhile" "${PIPESTATUS[1]}" 4
 check "leaves no temp files" "$(ls -A "$dir" | sort | tr '\n' ' ')" "helper l.conf ofv-check-root t.conf "
 exit $failed
