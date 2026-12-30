@@ -67,7 +67,10 @@ readonly OFV_ROOT_HELPERS=(
   ofv-rename-root
   ofv-remove-root
   ofv-deps-root
+  ofv-check-root
 )
+
+readonly OFV_DROPIN=/etc/systemd/system/openfortivpn@.service.d/50-ofv-allowlist.conf
 
 # SHA-256 of each helper as it was reviewed alongside this file. This is what
 # actually binds the installed bytes to the code someone read: the sources sit
@@ -79,11 +82,12 @@ readonly OFV_ROOT_HELPERS=(
 # anything that does not match, which is the point: a forgotten update is a
 # failed install, never a silent one.
 readonly -A OFV_ROOT_HELPER_DIGESTS=(
-  [ofv-install-root]=4480fb987254f7a6ca34fd5c76f1cd794369b331b240e78e99904be8b8f4b704
-  [ofv-edit-root]=a9fef13236f82db2d258c5da3bc9967157166a5ce30b5293c24800b846646363
+  [ofv-install-root]=43799e77508158f623d2edf461dc505df3c57d0255c59c214e18505d251e1918
+  [ofv-edit-root]=df81d406c820e5c44fd4d6b90deb39c32afbd062fd6c64c2e82a248437e872b5
   [ofv-rename-root]=7243947307714ad058b5c39be8e96db66562055c0673ba89f170439c609c4175
   [ofv-remove-root]=28476ecb79dacba367c8fd0105b5525a309cbf29abb8ea8eb19c75c47ab0f48c
   [ofv-deps-root]=cae7d2e102b982204a0b8c628781f3fc6b2d84c21b351e3be58a8eb74f4b68ef
+  [ofv-check-root]=55ef97c77bc8b563994753d08c74169047716413ef24df4811a302c28aa1db7a
 )
 
 # Is $1 a root-owned $2 (file|dir) that only root can write?
@@ -294,6 +298,21 @@ do_install() {
     }
   done
 
+  # Checked on every start, boot included, so profiles stored before the
+  # allowlist existed cannot run either.
+  install -d -o root -g root -m 0755 -- "${OFV_DROPIN%/*}" || exit 1
+  printf '[Service]\nExecStartPre=%s "/etc/openfortivpn/%%I.conf"\n' \
+    "$OFV_HELPER_DIR/ofv-check-root" >"$OFV_DROPIN" || exit 1
+  chmod 0644 -- "$OFV_DROPIN" || exit 1
+  systemctl daemon-reload || exit 1
+  echo "Installed $OFV_DROPIN"
+
+  for f in /etc/openfortivpn/*.conf; do
+    [[ -f $f ]] || continue
+    "$OFV_HELPER_DIR/ofv-check-root" "$f" 2>/dev/null ||
+      echo "WARNING: $f will no longer start: it has settings that are not allowed. A tunnel already up from it stays up until stopped." >&2
+  done
+
   if [[ $helpers_only == yes ]]; then
     echo "Helpers installed. Skipped the backend (--helpers-only)."
     return 0
@@ -313,6 +332,12 @@ do_uninstall() {
   local h
 
   require_root uninstall
+
+  if [[ -e $OFV_DROPIN ]]; then
+    rm -f -- "$OFV_DROPIN"
+    rmdir -- "${OFV_DROPIN%/*}" 2>/dev/null
+    systemctl daemon-reload
+  fi
 
   if [[ ! -e $OFV_HELPER_DIR ]]; then
     echo "Nothing to remove: $OFV_HELPER_DIR does not exist."
@@ -353,6 +378,7 @@ helpers_state() {
     ofv_root_owned "$OFV_HELPER_DIR/$h" file || { echo no; return; }
     [[ -x $OFV_HELPER_DIR/$h ]] || { echo no; return; }
   done
+  [[ -f $OFV_DROPIN ]] || { echo stale; return; }
   for h in "${OFV_ROOT_HELPERS[@]}"; do
     got=$(ofv_digest "$OFV_HELPER_DIR/$h") || { echo stale; return; }
     [[ $got == "${OFV_ROOT_HELPER_DIGESTS[$h]-}" ]] || { echo stale; return; }

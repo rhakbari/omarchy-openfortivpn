@@ -5,6 +5,7 @@ set -uo pipefail
 here=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 dir=$(mktemp -d); trap 'rm -rf -- "$dir"' EXIT
 sed "s|^readonly conf_dir=.*|readonly conf_dir=$dir|" "$here/ofv-edit-root" >"$dir/helper"
+cp "$here/ofv-check-root" "$dir/"
 a=$(printf 'a%.0s' {1..64}) b=$(printf 'b%.0s' {1..64})
 failed=0
 edit() { unshare -r bash "$dir/helper" "$@"; }
@@ -30,10 +31,18 @@ for bad in 'pppd-plugin=/tmp/x.so' 'pinentry=/tmp/x' 'host=a b' 'host=' 'port=70
   printf 'host=h\n%s\ncommit\n' "$bad" | edit t >/dev/null 2>&1; status=$?
   check "rejects ${bad:0:30}" "$((status != 0)) $(<"$dir/t.conf")" "1 $orig"
 done
+printf 'host=h\npppd-plugin=/tmp/x.so\n' >"$dir/t.conf"; old=$(<"$dir/t.conf")
+printf 'host=h\ncommit\n' | edit t >/dev/null 2>&1
+check "refuses to save an older unsafe profile" "$? $(<"$dir/t.conf")" "3 $old"
+bash "$dir/ofv-check-root" "$dir/t.conf" 2>/dev/null
+check "start check refuses it" $? 3
+reset
+bash "$dir/ofv-check-root" "$dir/t.conf"
+check "start check passes a clean one" $? 0
 ln -s t.conf "$dir/l.conf"
 for n in ../t l missing ''; do edit "$n" </dev/null >/dev/null 2>&1; check "rejects name '$n'" $? 2; done
 
 { sleep 1; echo "# touched" >>"$dir/t.conf"; printf 'host=h\ncommit\n'; } | edit t >/dev/null 2>&1
 check "refuses a profile changed meanwhile" "${PIPESTATUS[1]}" 4
-check "leaves no temp files" "$(ls -A "$dir" | sort | tr '\n' ' ')" "helper l.conf t.conf "
+check "leaves no temp files" "$(ls -A "$dir" | sort | tr '\n' ' ')" "helper l.conf ofv-check-root t.conf "
 exit $failed

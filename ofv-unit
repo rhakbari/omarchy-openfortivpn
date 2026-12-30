@@ -28,6 +28,19 @@ fi
 esc=$(systemd-escape -- "$name") || exit 1
 unit="openfortivpn@${esc}.service"
 
+# Never start a profile that nothing will check: older imports may hold settings
+# that run code as root.
+if [[ $action == start || $action == enable ]]; then
+  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
+  # shellcheck source=ofv-lib
+  . "$here/ofv-lib" || exit 1
+  ofv_root_helper ofv-check-root >/dev/null || exit 4
+  if [[ ! -f $OFV_DROPIN ]]; then
+    echo "FortiVPN setup is out of date. In a terminal: $OFV_SETUP_CMD" >&2
+    exit 4
+  fi
+fi
+
 case $action in
   start)
     # A unit left in `failed`, or rate-limited by Restart=on-failure, refuses to
@@ -61,7 +74,7 @@ case $action in
       # openfortivpn's own errors explain the failure far better than
       # systemctl's exit code does, and better than whatever the automatic
       # restart has logged since.
-      errors=$(grep -E '^(ERROR|WARN):' <<<"$log" | tail -4)
+      errors=$(grep -E '^(ERROR|WARN):|^(This profile|Profile is not)' <<<"$log" | tail -4)
       printf '%s\n' "${errors:-$message}" >&2
       if [[ $log == *"Failed to bind socket to port"* ]]; then
         echo "Another program is using the SAML sign-in port. Quit FortiClient if it is open, then try again." >&2
