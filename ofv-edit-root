@@ -135,6 +135,9 @@ emit() {
   done
 } >"$tmp" || exit 1
 
+# Unmanaged lines are copied through, and an older import may hold unsafe ones.
+"${BASH_SOURCE[0]%/*}/ofv-check-root" "$tmp" || exit 3
+
 now=$(sha256sum -- "$conf") || exit 1
 [[ $now == "$before" ]] || fail "The profile was changed by something else while it was open. Nothing was saved." 4
 

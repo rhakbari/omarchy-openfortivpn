@@ -32,7 +32,11 @@ readonly OFV_ROOT_HELPERS=(
   ofv-rename-root
   ofv-remove-root
   ofv-deps-root
+  ofv-check-root
 )
+
+# Written by ofv-setup: makes systemd run ofv-check-root before every start.
+readonly OFV_DROPIN=/etc/systemd/system/openfortivpn@.service.d/50-ofv-allowlist.conf
 
 # The checkout this file was sourced from, so messages can name the exact
 # ofv-setup to run rather than a path the reader has to work out.
@@ -118,6 +122,7 @@ ofv_helpers_state() {
     ofv_root_owned "$OFV_HELPER_DIR/$h" file || { echo no; return; }
     [[ -x $OFV_HELPER_DIR/$h ]] || { echo no; return; }
   done
+  [[ -f $OFV_DROPIN ]] || { echo stale; return; }
   for h in "${OFV_ROOT_HELPERS[@]}"; do
     a=$(ofv_digest "$OFV_PLUGIN_DIR/$h") || { echo stale; return; }
     b=$(ofv_digest "$OFV_HELPER_DIR/$h") || { echo stale; return; }

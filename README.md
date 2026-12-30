@@ -42,12 +42,13 @@ cd ~/.config/omarchy/plugins/rhakbari.openfortivpn
 sudo ./ofv-setup install
 ```
 
-That does two things: it copies the widget's five privileged helpers into
-`/usr/local/lib/omarchy-openfortivpn/` as `root:root`, and it installs the
+That does two things: it copies the widget's privileged helpers into
+`/usr/local/lib/omarchy-openfortivpn/` as `root:root`, adds a systemd drop-in that
+checks each profile before it starts, and installs the
 `openfortivpn` package if it is missing. Until it has been run, the panel shows
 the command and importing, editing, renaming and deleting profiles stay unavailable —
-connecting and disconnecting work regardless, because those go through systemd
-rather than `pkexec`.
+connecting stays unavailable too, so that no profile starts unchecked.
+Disconnecting always works.
 
 **This step cannot be a button in the panel, and that is the point.** See
 [Privileges](#privileges) for why.
@@ -115,7 +116,7 @@ exactly that — then anything else running as you has a window as long as the
 prompt in which to replace the file. You would authorize "import a VPN profile"
 and `pkexec` would execute whatever landed there instead, as root.
 
-That is why the five `*-root` helpers do not run from the checkout. `ofv-setup`
+That is why the `*-root` helpers do not run from the checkout. `ofv-setup`
 copies them to `/usr/local/lib/omarchy-openfortivpn/`, `root:root` and mode
 `0755`, and the wrappers refuse to hand `pkexec` anything that is not a
 root-owned regular file inside a directory chain that is root-owned all the way
@@ -179,6 +180,13 @@ runs as root and has settings that load, run or write a file the profile names
 (`pppd-plugin`, `pppd-call`, `pppd-log`, `pinentry`), so a profile using one of
 those, or any setting not on the list, is refused. `user-cert` and `user-key` must
 be file paths, because a `pkcs11:` address can name a module to load.
+
+The same list is applied by `ofv-check-root` before every start of
+`openfortivpn@`, including at boot and from `systemctl`, and before an edit is
+saved. A profile stored by an older version, or written by hand, that uses any
+other setting will not start until that line is removed. After updating, re-run
+setup: until then, profiles enabled at boot are not checked. Setup lists the
+profiles that will be refused; disconnect any that are already up.
 
 ### How editing crosses it
 
@@ -404,13 +412,14 @@ sudo rm -rf /etc/openfortivpn
 | `ofv-pick` | File picker + config sanity check |
 | `ofv-lib` | Shared unprivileged code: helper resolution, trust checks |
 | `ofv-setup` | One-time `sudo` step that stages and installs the `*-root` helpers |
+| `ofv-check-root` | Settings allowlist, run at every start, import and edit |
 | `ofv-install` → `ofv-install-root` | Import, via `pkexec` |
 | `ofv-edit` → `ofv-edit-root` | Edit, via `pkexec` |
 | `ofv-rename` → `ofv-rename-root` | Rename, via `pkexec` |
 | `ofv-remove` → `ofv-remove-root` | Delete, via `pkexec` |
 | `ofv-deps` → `ofv-deps-root` | Dependency check and install, via `pkexec` |
 
-The five `*-root` scripts run from `/usr/local/lib/omarchy-openfortivpn/`, not
+The `*-root` scripts run from `/usr/local/lib/omarchy-openfortivpn/`, not
 from the plugin folder; `ofv-setup` is what puts them there. They are the
 security boundary, so they are also self-contained — none of them sources
 `ofv-lib`, because a privileged script that read a library out of a

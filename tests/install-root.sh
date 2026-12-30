@@ -6,6 +6,7 @@ here=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 dir=$(mktemp -d); trap 'rm -rf -- "$dir"' EXIT
 mkdir "$dir/conf"
 sed "s|^readonly conf_dir=.*|readonly conf_dir=$dir/conf|" "$here/ofv-install-root" >"$dir/helper"
+cp "$here/ofv-check-root" "$dir/"
 failed=0
 # try <accept|reject> <label> <profile, printf format>
 try() {
