@@ -83,7 +83,7 @@ readonly OFV_DROPIN=/etc/systemd/system/openfortivpn@.service.d/50-ofv-allowlist
 # failed install, never a silent one.
 readonly -A OFV_ROOT_HELPER_DIGESTS=(
   [ofv-install-root]=43799e77508158f623d2edf461dc505df3c57d0255c59c214e18505d251e1918
-  [ofv-edit-root]=df81d406c820e5c44fd4d6b90deb39c32afbd062fd6c64c2e82a248437e872b5
+  [ofv-edit-root]=f47647410562758ee3edc0ca9fa4eace92ab051e11daaad77a037fbb8e376966
   [ofv-rename-root]=7243947307714ad058b5c39be8e96db66562055c0673ba89f170439c609c4175
   [ofv-remove-root]=28476ecb79dacba367c8fd0105b5525a309cbf29abb8ea8eb19c75c47ab0f48c
   [ofv-deps-root]=cae7d2e102b982204a0b8c628781f3fc6b2d84c21b351e3be58a8eb74f4b68ef

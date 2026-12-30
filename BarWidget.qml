@@ -155,6 +155,10 @@ Panel {
     if (port !== "" && (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535)) return "The port must be between 1 and 65535."
     if (editCert.text.trim() !== "" && !/^[0-9a-fA-F]{64}(\s+[0-9a-fA-F]{64})*$/.test(editCert.text.trim()))
       return "A trusted certificate is a 64-digit SHA-256 digest."
+    var v = service.editValues
+    if (!editSaml && editPassword.text === "" && v["has-password"] === "yes"
+        && (editHost.text.trim() !== (v["host"] || "") || (port || "443") !== (v["port"] || "443")))
+      return "The host or port changed. Enter the password again."
     return ""
   }
 
@@ -1101,7 +1105,7 @@ Panel {
               label: "Password"
               visible: !root.editSaml
               password: true
-              placeholder: service.editValues["has-password"] === "yes" ? "Leave empty to keep the stored one" : ""
+              placeholder: service.editValues["has-password"] === "yes" ? "Leave empty to keep it (same host and port)" : ""
               width: parent.width
               foreground: root.foreground; dim: root.dim; accent: root.accent; fontFamily: root.fontFamily
               onSubmitted: root.saveEdit()

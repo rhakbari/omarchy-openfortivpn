@@ -199,7 +199,8 @@ It reads and writes a fixed list of settings: host, port, username, password,
 realm, trusted certificates and the SAML port. Everything else in the file is
 kept as it was and cannot be set from the form, because openfortivpn has keys
 (`pppd-plugin`, `pinentry`) that would load or run a file as root. The stored
-password is never sent to the panel, only whether one exists.
+password is never sent to the panel, only whether one exists. A blank password
+field keeps the stored one only while host and port are unchanged.
 
 ### Optional: passwordless connect
 
